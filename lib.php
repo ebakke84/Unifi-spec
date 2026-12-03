@@ -107,17 +107,21 @@ function seed(PDO $db): void {
     $db->beginTransaction();
     $p = $db->prepare('INSERT INTO products(sku,name,category,description,sort) VALUES(?,?,?,?,?)');
     $products = [
-        ['UCG-Ultra', 'Cloud Gateway Ultra', 'Ruter', 'Liten ruter/brannmur for små kontorer (opptil ca. 30 brukere).', 10],
-        ['UCG-Max', 'Cloud Gateway Max', 'Ruter', 'Ruter/brannmur for små og mellomstore kontorer.', 11],
-        ['UDM-Pro-Max', 'Dream Machine Pro Max', 'Ruter', 'Rackmontert ruter/brannmur for større kontorer med mye trafikk.', 12],
-        ['USW-Lite-8-PoE', 'Switch Lite 8 PoE', 'Switch', '8-ports switch, 4 porter gir strøm (PoE) til f.eks. tilgangspunkt.', 20],
-        ['USW-Lite-16-PoE', 'Switch Lite 16 PoE', 'Switch', '16-ports switch, 8 porter med strøm (PoE).', 21],
-        ['USW-Pro-Max-24-PoE', 'Switch Pro Max 24 PoE', 'Switch', '24-ports rackswitch med strøm (PoE) til tilgangspunkt, telefoner og kameraer.', 22],
-        ['USW-Pro-Max-48-PoE', 'Switch Pro Max 48 PoE', 'Switch', '48-ports rackswitch med strøm (PoE).', 23],
-        ['U6-Pro', 'U6 Pro', 'Trådløst', 'WiFi 6 tilgangspunkt for tak. Dekker ca. 100–150 m².', 30],
-        ['U6-Mesh', 'U6 Mesh', 'Trådløst', 'WiFi 6 tilgangspunkt for utendørs bruk.', 31],
-        ['U7-Pro', 'U7 Pro', 'Trådløst', 'WiFi 7 tilgangspunkt for tak. Nyeste standard, best ytelse.', 32],
-        ['U7-Outdoor', 'U7 Outdoor', 'Trådløst', 'WiFi 7 tilgangspunkt for utendørs bruk.', 33],
+        // Brannmur / gateway
+        ['UCG-Fiber', 'Cloud Gateway Fiber', 'Brannmur', 'Brannmur med innebygd UniFi-kontroller. 10G WAN, 4 × 2,5G-porter. For kunder som styres lokalt.', 10],
+        ['UXG-Fiber', 'Gateway Fiber', 'Brannmur', 'Brannmur uten egen kontroller – styres fra vår sentrale/hostede UniFi-kontroller. 10G WAN, 4 × 2,5G-porter.', 11],
+        // Trådløst
+        ['U6-Pro', 'U6 Pro', 'Trådløst', 'WiFi 6 tilgangspunkt for tak, innendørs.', 20],
+        ['U6-Mesh-Pro', 'U6 Mesh Pro', 'Trådløst', 'WiFi 6 tilgangspunkt for utendørs bruk (vegg/stolpe, værbestandig).', 21],
+        ['U7-Pro-XG', 'U7 Pro XG', 'Trådløst', 'WiFi 7 tilgangspunkt for tak, innendørs (2x2). Passer de fleste kontorer.', 22],
+        ['U7-Pro-XGS', 'U7 Pro XGS', 'Trådløst', 'WiFi 7 tilgangspunkt for tak, innendørs (4x4). For mange brukere på samme sted, f.eks. kantine og møterom. Krever PoE++.', 23],
+        // Switcher
+        ['USW-Pro-24-PoE', 'Switch Pro 24 PoE (400W)', 'Switch', '24-ports switch med strøm (PoE) til tilgangspunkt, telefoner og kameraer.', 30],
+        ['USW-Pro-48-PoE', 'Switch Pro 48 PoE (600W)', 'Switch', '48-ports switch med strøm (PoE).', 31],
+        ['USW-Pro-Max-24-PoE', 'Switch Pro Max 24 PoE (400W)', 'Switch', '24-ports switch med strøm (PoE), 2,5G-porter og Etherlighting.', 32],
+        ['USW-Pro-Max-48-PoE', 'Switch Pro Max 48 PoE (720W)', 'Switch', '48-ports switch med strøm (PoE), 2,5G-porter og Etherlighting.', 33],
+        ['USW-Aggregation', 'Switch Aggregation', 'Switch', 'Kjerneswitch med 8 × 10G fiberporter. Kobler sammen flere switcher/tekniske rom med fiber.', 34],
+        ['USW-WAN-RJ45', 'WAN Switch RJ45', 'Switch', 'ISP-switch: kobler to brannmurer i HA (Shadow Mode) til én internettlinje. Krever gatewayer som støtter Shadow Mode.', 35],
     ];
     $pid = [];
     foreach ($products as $r) { $p->execute($r); $pid[$r[0]] = (int)$db->lastInsertId(); }
@@ -125,49 +129,73 @@ function seed(PDO $db): void {
     $c = $db->prepare('INSERT INTO criteria(title,help,type,unit,sort) VALUES(?,?,?,?,?)');
     $o = $db->prepare('INSERT INTO options(criterion_id,label,sort) VALUES(?,?,?)');
     $r = $db->prepare('INSERT INTO rules(criterion_id,option_id,min_val,max_val,per_val,cond_option_id,product_id,qty) VALUES(?,?,?,?,?,?,?,?)');
+    $crit = function (string $title, string $help, string $type, string $unit, int $sort) use ($db, $c): int {
+        $c->execute([$title, $help, $type, $unit, $sort]); return (int)$db->lastInsertId();
+    };
+    $opt = function (int $cid, string $label, int $sort) use ($db, $o): int {
+        $o->execute([$cid, $label, $sort]); return (int)$db->lastInsertId();
+    };
+    $rule = function (int $cid, ?int $optId, ?float $min, ?float $max, ?float $per, ?int $cond, string $sku, int $qty = 1) use ($r, $pid): void {
+        $r->execute([$cid, $optId, $min, $max, $per, $cond, $pid[$sku], $qty]);
+    };
 
-    // 1. Ruter
-    $c->execute(['Hvor stor er bedriften?', 'Velg ut fra antall ansatte/brukere på stedet.', 'choice', '', 10]);
-    $c1 = (int)$db->lastInsertId();
-    $o->execute([$c1, 'Liten (opptil ca. 30 brukere)', 1]); $o1a = (int)$db->lastInsertId();
-    $o->execute([$c1, 'Mellomstor (30–150 brukere)', 2]); $o1b = (int)$db->lastInsertId();
-    $o->execute([$c1, 'Stor (over 150 brukere)', 3]); $o1c = (int)$db->lastInsertId();
-    $o->execute([$c1, 'Kunden har allerede brannmur (f.eks. FortiGate)', 4]);
-    $r->execute([$c1, $o1a, null, null, null, null, $pid['UCG-Ultra'], 1]);
-    $r->execute([$c1, $o1b, null, null, null, null, $pid['UCG-Max'], 1]);
-    $r->execute([$c1, $o1c, null, null, null, null, $pid['UDM-Pro-Max'], 1]);
+    // 1. Brannmur – styres fra sentral kontroller eller lokalt?
+    $c1 = $crit('Hvordan skal kundens nettverk styres?', 'Er du usikker, velg «Fra vår sentrale UniFi-kontroller».', 'choice', '', 10);
+    $central = $opt($c1, 'Fra vår sentrale UniFi-kontroller (anbefalt)', 1);
+    $local   = $opt($c1, 'Lokalt – kontrolleren ligger i brannmuren', 2);
+    $opt($c1, 'Kunden har allerede brannmur', 3);
+    $rule($c1, $central, null, null, null, null, 'UXG-Fiber');
+    $rule($c1, $local,   null, null, null, null, 'UCG-Fiber');
 
     // 2. WiFi-standard
-    $c->execute(['Hvilken WiFi-standard ønsker kunden?', 'WiFi 6 holder for de fleste. WiFi 7 er nyest og raskest, men dyrere.', 'choice', '', 20]);
-    $c2 = (int)$db->lastInsertId();
-    $o->execute([$c2, 'WiFi 6 (rimeligst)', 1]); $w6 = (int)$db->lastInsertId();
-    $o->execute([$c2, 'WiFi 7 (nyest, best ytelse)', 2]); $w7 = (int)$db->lastInsertId();
-    $o->execute([$c2, 'Ikke behov for WiFi', 3]);
+    $c2 = $crit('Hvilken WiFi ønsker kunden?', 'WiFi 7 anbefales for nye installasjoner. Velg «mange brukere» for kantiner, møterom og åpne landskap med mange samtidig.', 'choice', '', 20);
+    $w6  = $opt($c2, 'WiFi 6 (rimeligst)', 1);
+    $w7  = $opt($c2, 'WiFi 7 (anbefalt)', 2);
+    $w7s = $opt($c2, 'WiFi 7 – mange brukere', 3);
+    $opt($c2, 'Ikke behov for WiFi', 4);
 
-    // 3. Areal → antall AP
-    $c->execute(['Hvor stort areal innendørs skal ha WiFi?', 'Omtrentlig areal. Ett tilgangspunkt per ca. 120 m².', 'number', 'm²', 30]);
-    $c3 = (int)$db->lastInsertId();
-    $r->execute([$c3, null, 1, null, 120, $w6, $pid['U6-Pro'], 1]);
-    $r->execute([$c3, null, 1, null, 120, $w7, $pid['U7-Pro'], 1]);
+    // 3. Areal → antall AP innendørs
+    $c3 = $crit('Hvor stort areal innendørs skal ha WiFi?', 'Omtrentlig areal i kvadratmeter. Ett tilgangspunkt per ca. 120 m².', 'number', 'm²', 30);
+    $rule($c3, null, 1, null, 120, $w6,  'U6-Pro');
+    $rule($c3, null, 1, null, 120, $w7,  'U7-Pro-XG');
+    $rule($c3, null, 1, null, 120, $w7s, 'U7-Pro-XGS');
 
     // 4. Utendørs
-    $c->execute(['Trenger kunden WiFi utendørs?', 'F.eks. uteområde, lager-gård eller parkering.', 'choice', '', 40]);
-    $c4 = (int)$db->lastInsertId();
-    $o->execute([$c4, 'Ja', 1]); $ja = (int)$db->lastInsertId();
-    $o->execute([$c4, 'Nei', 2]);
-    $r->execute([$c4, $ja, null, null, null, $w6, $pid['U6-Mesh'], 1]);
-    $r->execute([$c4, $ja, null, null, null, $w7, $pid['U7-Outdoor'], 1]);
+    $c4 = $crit('Trenger kunden WiFi utendørs?', 'F.eks. uteområde, lager-gård eller parkering.', 'choice', '', 40);
+    $ja = $opt($c4, 'Ja', 1);
+    $opt($c4, 'Nei', 2);
+    $rule($c4, $ja, null, null, null, null, 'U6-Mesh-Pro');
 
-    // 5. Kablede enheter → switch
-    $c->execute(['Hvor mange enheter skal kobles til med kabel?', 'Tell PC-er, skrivere, IP-telefoner, kameraer OG tilgangspunkter.', 'number', 'enheter', 50]);
-    $c5 = (int)$db->lastInsertId();
-    $r->execute([$c5, null, 1, 6, null, null, $pid['USW-Lite-8-PoE'], 1]);
-    $r->execute([$c5, null, 7, 14, null, null, $pid['USW-Lite-16-PoE'], 1]);
-    $r->execute([$c5, null, 15, 22, null, null, $pid['USW-Pro-Max-24-PoE'], 1]);
-    $r->execute([$c5, null, 23, null, 44, null, $pid['USW-Pro-Max-48-PoE'], 1]);
+    // 5. Switch-serie
+    $c5 = $crit('Hvilken switch-serie?', 'Pro Max er nyere, har raskere porter (2,5G) og lysende porter som gjør feilsøking enklere. Pro er rimeligere.', 'choice', '', 50);
+    $pro    = $opt($c5, 'Pro Max (anbefalt)', 1);
+    $proStd = $opt($c5, 'Pro (rimeligst)', 2);
+
+    // 6. Antall kablede enheter → 24/48-port
+    $c6 = $crit('Hvor mange enheter skal kobles til med kabel?', 'Tell PC-er, skrivere, IP-telefoner, kameraer OG tilgangspunkter.', 'number', 'enheter', 60);
+    $rule($c6, null, 1,  22,   null, $pro,    'USW-Pro-Max-24-PoE');
+    $rule($c6, null, 23, null, 44,   $pro,    'USW-Pro-Max-48-PoE');
+    $rule($c6, null, 1,  22,   null, $proStd, 'USW-Pro-24-PoE');
+    $rule($c6, null, 23, null, 44,   $proStd, 'USW-Pro-48-PoE');
+
+    // 7. Fiber mellom rom/etasjer → kjerneswitch
+    $c7 = $crit('Skal flere tekniske rom eller etasjer kobles sammen med fiber?', 'Velg ja hvis det blir switcher på mer enn ett sted i bygget.', 'choice', '', 70);
+    $fja = $opt($c7, 'Ja', 1);
+    $opt($c7, 'Nei', 2);
+    $rule($c7, $fja, null, null, null, null, 'USW-Aggregation');
 
     $db->commit();
-    set_setting('site_title', 'UniFi Spec');
+    if (setting('site_title') === null) set_setting('site_title', 'UniFi Spec');
+}
+
+/** Sletter alle produkter, kriterier og regler og legger inn standardoppsettet på nytt. */
+function reset_to_defaults(): void {
+    $db = db();
+    $db->beginTransaction();
+    foreach (['rules', 'options', 'criteria', 'products'] as $t) $db->exec("DELETE FROM $t");
+    $db->exec("DELETE FROM sqlite_sequence WHERE name IN ('rules','options','criteria','products')");
+    $db->commit();
+    seed($db);
 }
 
 // ---------- Hjelpere ----------

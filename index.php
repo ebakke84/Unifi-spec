@@ -87,6 +87,12 @@ page_head('Spesifiser', 'spec');
     <?php endif; ?>
   </div>
 
+  <?php
+    $missing = [];
+    foreach ($criteria as $i => $c) if (($answers[(int)$c['id']] ?? '') === '') $missing[] = ($i + 1) . '. ' . $c['title'];
+    if ($missing): ?>
+    <div class="flash err noprint">Ikke besvart – listen kan mangle produkter:<br><?= implode('<br>', array_map('h', $missing)) ?></div>
+  <?php endif; ?>
   <?php if (!$result): ?>
     <p class="empty">Ingen produkter ut fra svarene. Sjekk at du har svart på spørsmålene over.</p>
   <?php else: ?>

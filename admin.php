@@ -116,6 +116,11 @@ if ($a !== '') {
                 set_setting('admin_hash', password_hash($pw, PASSWORD_DEFAULT));
                 flash('Passord endret.'); $back = 'admin.php?p=settings';
                 break;
+            case 'reset_defaults':
+                if (($_POST['confirm_text'] ?? '') !== 'TILBAKESTILL') throw new RuntimeException('Skriv TILBAKESTILL for å bekrefte.');
+                reset_to_defaults();
+                flash('Produkter, kriterier og regler er tilbakestilt til standardoppsettet.'); $back = 'admin.php?p=products';
+                break;
             case 'export':
                 header('Content-Type: application/json');
                 header('Content-Disposition: attachment; filename="unifispec-backup-' . date('Ymd') . '.json"');
@@ -365,6 +370,17 @@ page_head('Admin', 'admin'); ?>
   <h2>Sikkerhetskopi</h2>
   <p class="muted">Last ned alle produkter, kriterier og regler som JSON. Selve databasen ligger i <code><?= h(cfg('db_path')) ?></code>.</p>
   <form method="post"><?= csrf_field() ?><input type="hidden" name="a" value="export"><button class="btn">Last ned JSON</button></form>
+</div>
+<div class="card danger-zone">
+  <h2>Tilbakestill til standardoppsett</h2>
+  <p class="muted">Sletter <strong>alle</strong> produkter, kriterier og regler og legger inn standardlisten på nytt
+    (UCG-/UXG-Fiber, U6-Pro, U6-Mesh-Pro, U7-Pro-XG/XGS, USW-Pro/Pro Max 24/48 PoE, USW-Aggregation, USW-WAN-RJ45).
+    Passord og innstillinger beholdes. Last gjerne ned JSON-kopi først.</p>
+  <form method="post" class="row" data-confirm="Slette alle produkter, kriterier og regler og laste inn standardoppsettet?">
+    <?= csrf_field() ?><input type="hidden" name="a" value="reset_defaults">
+    <input name="confirm_text" placeholder="Skriv TILBAKESTILL" autocomplete="off" required>
+    <button class="btn danger">Tilbakestill</button>
+  </form>
 </div>
 <?php endif;
 page_foot();
