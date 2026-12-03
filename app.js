@@ -29,3 +29,14 @@ if (typeSel) {
 }
 
 document.getElementById('oppsummering')?.scrollIntoView({ behavior: 'smooth' });
+
+// Lys/mørk-bryter (samme oppførsel som UniFi Billing)
+const themeBtn = document.getElementById('theme');
+if (themeBtn) {
+  themeBtn.addEventListener('click', () => {
+    const r = document.documentElement;
+    const dark = r.dataset.theme ? r.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    r.dataset.theme = dark ? 'light' : 'dark';
+    try { localStorage.setItem('us-theme', r.dataset.theme); } catch (e) {}
+  });
+}

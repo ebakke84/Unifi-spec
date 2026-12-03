@@ -28,7 +28,7 @@ readonly FPM_SOCK=/run/php/unifispec.sock
 readonly DB=$DATA_DIR/unifispec.sqlite
 SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
-readonly APP_FILES=(index.php admin.php lib.php config.php app.js style.css bin/set-password.php)
+readonly APP_FILES=(index.php admin.php lib.php config.php app.js theme.js style.css bin/set-password.php)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='unifispec_(post_key|post|admin|ssl|noquery|from_proxy|https)'
 
@@ -721,6 +721,7 @@ app_server_body() {
     echo
     echo "    location = /style.css { expires 1h; }"
     echo "    location = /app.js    { expires 1h; }"
+    echo "    location = /theme.js  { expires 1h; }"
     echo
     echo "    location / {"
     echo "        return 404;"

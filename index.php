@@ -30,12 +30,8 @@ if ($submitted && ($_GET['format'] ?? '') === 'csv') {
     exit;
 }
 
-page_head('Spesifiser', 'spec');
+page_head('Spesifiser', 'spec', 'Svar på spørsmålene, så får du en ferdig bestillingsliste med UniFi-produkter');
 ?>
-<section class="intro">
-  <h1>Hva trenger kunden?</h1>
-  <p>Svar på spørsmålene under, så får du en ferdig liste over UniFi-produkter som skal bestilles.</p>
-</section>
 
 <form method="get" class="spec">
   <div class="card">
@@ -72,51 +68,51 @@ page_head('Spesifiser', 'spec');
 </form>
 
 <?php if ($submitted): ?>
-<section class="summary card" id="oppsummering">
-  <div class="sumhead">
-    <div>
-      <h2>Bestillingsliste</h2>
-      <?php if ($customer): ?><p class="muted"><?= h($customer) ?> · <?= date('d.m.Y') ?></p><?php endif; ?>
-    </div>
-    <?php if ($result): ?>
-    <div class="tools noprint">
-      <button type="button" class="btn" data-copy="plain">Kopier liste</button>
-      <a class="btn" href="?<?= h(http_build_query(['kunde' => $customer, 'c' => $answers, 'beregn' => 1, 'format' => 'csv'])) ?>">Last ned CSV</a>
-      <button type="button" class="btn" data-print>Skriv ut</button>
-    </div>
-    <?php endif; ?>
-  </div>
-
+<section class="summary" id="oppsummering">
+  <h2>Bestillingsliste<?php if ($customer): ?> <span class="sc"><?= h($customer) ?> · <?= date('d.m.Y') ?></span><?php endif; ?></h2>
   <?php
     $missing = [];
     foreach ($criteria as $i => $c) if (($answers[(int)$c['id']] ?? '') === '') $missing[] = ($i + 1) . '. ' . $c['title'];
     if ($missing): ?>
-    <div class="flash err noprint">Ikke besvart – listen kan mangle produkter:<br><?= implode('<br>', array_map('h', $missing)) ?></div>
+    <div class="flash warn noprint">Ikke besvart – listen kan mangle produkter:<br><?= implode('<br>', array_map('h', $missing)) ?></div>
   <?php endif; ?>
   <?php if (!$result): ?>
-    <p class="empty">Ingen produkter ut fra svarene. Sjekk at du har svart på spørsmålene over.</p>
-  <?php else: ?>
+    <div class="card"><p class="empty">Ingen produkter ut fra svarene. Sjekk at du har svart på spørsmålene over.</p></div>
+  <?php else:
+    $units = array_sum(array_column($result, 'qty')); ?>
+  <div class="tiles">
+    <div class="tile"><b><?= count($result) ?></b><span>Produktlinjer</span></div>
+    <div class="tile"><b><?= $units ?></b><span>Enheter å bestille</span></div>
+    <?php if ($hasPrice): ?><div class="tile"><b><?= fmt_price($total) ?></b><span>Veiledende sum</span></div><?php endif; ?>
+  </div>
+  <div class="bar noprint">
+    <button type="button" data-copy="plain">Kopier liste</button>
+    <a class="btn" href="?<?= h(http_build_query(['kunde' => $customer, 'c' => $answers, 'beregn' => 1, 'format' => 'csv'])) ?>">Last ned CSV</a>
+    <button type="button" data-print>Skriv ut</button>
+  </div>
+  <div class="card">
   <table class="list">
-    <thead><tr><th class="r">Antall</th><th>SKU</th><th>Produkt</th><?php if ($hasPrice): ?><th class="r">Sum</th><?php endif; ?></tr></thead>
+    <thead><tr><th class="n">Antall</th><th>SKU</th><th>Produkt</th><?php if ($hasPrice): ?><th class="n">Sum</th><?php endif; ?></tr></thead>
     <tbody>
     <?php foreach ($result as $p): ?>
       <tr>
-        <td class="r qty"><?= (int)$p['qty'] ?></td>
+        <td class="n qty"><?= (int)$p['qty'] ?></td>
         <td class="sku"><?= h($p['sku']) ?></td>
         <td>
-          <strong><?= h($p['name']) ?></strong> <span class="tag"><?= h($p['category']) ?></span>
+          <strong><?= h($p['name']) ?></strong><span class="tag chg"><?= h($p['category']) ?></span>
           <?php if ($p['description']): ?><div class="desc"><?= h($p['description']) ?></div><?php endif; ?>
           <div class="why">Fordi: <?= h(implode(' · ', $p['why'])) ?></div>
         </td>
-        <?php if ($hasPrice): ?><td class="r"><?= $p['price'] !== null ? fmt_price($p['price'] * $p['qty']) : '–' ?></td><?php endif; ?>
+        <?php if ($hasPrice): ?><td class="n"><?= $p['price'] !== null ? fmt_price($p['price'] * $p['qty']) : '–' ?></td><?php endif; ?>
       </tr>
     <?php endforeach; ?>
     </tbody>
     <?php if ($hasPrice): ?>
-    <tfoot><tr><td colspan="3" class="r">Veiledende sum</td><td class="r"><strong><?= fmt_price($total) ?></strong></td></tr></tfoot>
+    <tfoot><tr class="tot"><td colspan="3">Veiledende sum</td><td class="n"><?= fmt_price($total) ?></td></tr></tfoot>
     <?php endif; ?>
   </table>
-  <p class="muted small">Listen er et forslag basert på enkle tommelfingerregler. Ta kontakt med teknisk ved større eller spesielle installasjoner.</p>
+  </div>
+  <footer>Listen er et forslag basert på enkle tommelfingerregler. Ta kontakt med teknisk ved større eller spesielle installasjoner.</footer>
   <textarea id="plain" hidden><?php
     echo h(($customer ? $customer . "\n" : '') . "UniFi bestillingsliste " . date('d.m.Y') . "\n\n");
     foreach ($result as $p) echo h($p['qty'] . " x " . $p['sku'] . "  (" . $p['name'] . ")\n");

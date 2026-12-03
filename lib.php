@@ -281,7 +281,7 @@ function calculate(array $answers): array {
 }
 
 // ---------- Layout ----------
-function page_head(string $title, string $active = ''): void {
+function page_head(string $title, string $active = '', string $sub = ''): void {
     $site = setting('site_title', 'UniFi Spec'); ?>
 <!DOCTYPE html>
 <html lang="no">
@@ -290,16 +290,19 @@ function page_head(string $title, string $active = ''): void {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title><?= h($title) ?> – <?= h($site) ?></title>
 <link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
 </head>
 <body>
-<header class="top">
-  <a class="brand" href="index.php"><span class="dot"></span><?= h($site) ?></a>
-  <nav>
+<main>
+<div class="top">
+  <a class="mark" href="index.php" title="<?= h($site) ?>"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M2 9a15 15 0 0 1 20 0"/><path d="M5.5 12.5a10 10 0 0 1 13 0"/><path d="M9 16a5 5 0 0 1 6 0"/><circle cx="12" cy="19.5" r="1.2" fill="#fff" stroke="none"/></svg></a>
+  <div class="grow"><h1><?= h($site) ?></h1><?php if ($sub !== ''): ?><div class="sub"><?= h($sub) ?></div><?php endif; ?></div>
+  <nav class="seg noprint">
     <a href="index.php" class="<?= $active === 'spec' ? 'on' : '' ?>">Spesifiser</a>
     <a href="admin.php" class="<?= $active === 'admin' ? 'on' : '' ?>">Admin</a>
   </nav>
-</header>
-<main>
+  <button type="button" id="theme" class="icon noprint" title="Bytt lys/mørk"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+</div>
 <?php foreach (flash() as [$t, $m]): ?><div class="flash <?= h($t) ?>"><?= h($m) ?></div><?php endforeach;
 }
 function page_foot(): void { ?>

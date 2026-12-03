@@ -20,7 +20,7 @@ if ($a === 'login' && $hash) {
 if ($a === 'logout') { csrf_check(); $_SESSION = []; session_destroy(); session_start(); redirect('admin.php'); }
 
 if (!$authed) {
-    page_head('Admin', 'admin'); ?>
+    page_head('Admin', 'admin', 'Innlogging'); ?>
     <div class="card narrow">
       <?php if (!$hash): ?>
         <h1>Admin er ikke satt opp</h1>
@@ -139,9 +139,9 @@ $p = $_GET['p'] ?? 'products';
 $products = $db->query('SELECT * FROM products ORDER BY sort, category, name')->fetchAll();
 $categories = array_values(array_unique(array_merge(['Ruter', 'Switch', 'Trådløst', 'Tilbehør', 'Lisens'], array_column($products, 'category'))));
 
-page_head('Admin', 'admin'); ?>
+page_head('Admin', 'admin', 'Produkter, kriterier og regler'); ?>
 <div class="adminbar">
-  <nav class="tabs">
+  <nav class="seg">
     <a href="?p=products" class="<?= $p === 'products' ? 'on' : '' ?>">Produkter</a>
     <a href="?p=criteria" class="<?= in_array($p, ['criteria', 'criterion']) ? 'on' : '' ?>">Kriterier &amp; regler</a>
     <a href="?p=settings" class="<?= $p === 'settings' ? 'on' : '' ?>">Innstillinger</a>
