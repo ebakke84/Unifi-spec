@@ -140,11 +140,11 @@ parse_args() {
 }
 
 # ---------- Små hjelpere ----------
-gen_pw()       { openssl rand -base64 32 | tr -dc 'A-Za-z0-9' | head -c 20; }
-pkg_installed(){ dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'; }
+gen_pw()       { local s; s=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9'); printf '%s' "${s:0:20}"; }
+pkg_installed(){ local st; st=$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true); [[ $st == *'install ok installed'* ]]; }
 has_marker()   { [[ -f $1 ]] && grep -q "$MARKER" "$1"; }
-nginx_version(){ nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1; }
-version_ge()   { [[ "$(printf '%s\n' "$2" "$1" | sort -V | head -1)" == "$2" ]]; }
+nginx_version(){ local v; v=$(nginx -v 2>&1 || true); [[ $v =~ ([0-9]+\.[0-9]+\.[0-9]+) ]] && echo "${BASH_REMATCH[1]}"; return 0; }
+version_ge()   { local x; x=$(printf '%s\n' "$2" "$1" | sort -V); [[ ${x%%$'\n'*} == "$2" ]]; }
 plan()         { PLAN+=("$*"); }
 csv_items()    { local IFS=','; local -a a; read -ra a <<<"$1"; local x; for x in "${a[@]}"; do x=${x// /}; [[ -n $x ]] && echo "$x"; done; return 0; }
 
@@ -386,7 +386,7 @@ check_paths() {
     local p
     if [[ $INSTALLED == yes ]]; then
         ok "eksisterende UniFi Spec-installasjon – oppdateres"
-        id "$APP_USER" >/dev/null 2>&1 || die "installasjon er registrert, men systembrukeren $APP_USER mangler"
+        id "$APP_USER" >/dev/null 2>&1 || plan "opprette systembruker $APP_USER (forrige kjøring ble avbrutt før den ble laget)"
         if [[ -e $LOGROTATE ]] && ! has_marker "$LOGROTATE"; then die "$LOGROTATE er ikke laget av dette skriptet"; fi
         return 0
     fi
@@ -476,7 +476,7 @@ validate() {
         [[ $(openssl x509 -in "$CERT" -noout -pubkey | openssl sha256) == "$(openssl pkey -in "$KEY" -pubout | openssl sha256)" ]] \
             || die "sertifikat og nøkkel hører ikke sammen"
         openssl x509 -in "$CERT" -noout -checkend 0 >/dev/null || die "sertifikatet $CERT er utløpt"
-        openssl x509 -in "$CERT" -noout -checkhost "$DOMAIN" 2>/dev/null | grep -q 'does match' \
+        [[ $(openssl x509 -in "$CERT" -noout -checkhost "$DOMAIN" 2>/dev/null || true) == *'does match'* ]] \
             || warn "sertifikatet ser ikke ut til å gjelde $DOMAIN"
         openssl x509 -in "$CERT" -noout -checkend $((30*86400)) >/dev/null || warn "sertifikatet utløper innen 30 dager"
         [[ $CERT == /etc/* || $CERT == /usr/* ]] || warn "sertifikatet ligger i $(dirname "$CERT") – flytt gjerne til /etc/ssl/ så det ikke slettes ved et uhell"
@@ -566,7 +566,8 @@ show_plan() {
 install_packages() {
     step "Pakker"
     if (( ${#PKGS[@]} == 0 )); then ok "alt som trengs er installert"; return 0; fi
-    export DEBIAN_FRONTEND=noninteractive
+    # needrestart (Ubuntu) kan ellers restarte andre tjenester etter apt – kun list, ikke restart
+    export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1
     apt-get update -qq
     apt-get install -y -qq --no-upgrade --no-install-recommends "${PKGS[@]}" >/dev/null
     if [[ -z $PHPV ]]; then
@@ -574,12 +575,21 @@ install_packages() {
         [[ -n $PHPV ]] || die "fant ikke PHP-FPM etter installasjon"
         version_ge "$PHPV" 8.1 || die "PHP $PHPV er for gammel (krever 8.1+)"
     fi
+    local extra=()
+    [[ -x /usr/bin/php$PHPV ]] || extra+=("php$PHPV-cli")
+    pkg_installed "php$PHPV-sqlite3" || extra+=("php$PHPV-sqlite3")
+    if (( ${#extra[@]} )); then
+        apt-get install -y -qq --no-upgrade --no-install-recommends "${extra[@]}" >/dev/null
+        PKGS+=("${extra[@]}")
+    fi
     ok "installert: ${PKGS[*]}"
 }
 
 verify_php_modules() {
     compgen -G "/etc/php/$PHPV/fpm/conf.d/*pdo_sqlite*" >/dev/null || die "pdo_sqlite er ikke aktivert for PHP $PHPV-FPM"
-    "/usr/bin/php$PHPV" -m 2>/dev/null | grep -qi '^pdo_sqlite$' || die "pdo_sqlite mangler for php$PHPV-cli"
+    [[ -x /usr/bin/php$PHPV ]] || die "/usr/bin/php$PHPV mangler etter installasjon (php$PHPV-cli)"
+    local mods; mods=$("/usr/bin/php$PHPV" -m 2>/dev/null || true)
+    grep -qix 'pdo_sqlite' <<<"$mods" || die "pdo_sqlite mangler for php$PHPV-cli"
     ok "PHP $PHPV med pdo_sqlite"
 }
 
@@ -890,8 +900,9 @@ verify() {
         200)     if [[ $ADMIN_OPEN == yes ]]; then ok "admin svarer (kun appens innlogging)"; else warn "admin svarte 200 uten nginx-innlogging"; fi ;;
         *)       warn "admin svarte '${code:-ingen svar}'" ;;
     esac
-    if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-        ufw status | grep -qE "(^| )($port|Nginx)" || warn "ufw er aktiv uten åpning for port $port – f.eks.: sudo ufw allow 'Nginx Full'"
+    local ufw_st=""; command -v ufw >/dev/null && ufw_st=$(ufw status 2>/dev/null || true)
+    if [[ $ufw_st == *"Status: active"* ]]; then
+        grep -qE "(^| )($port|Nginx)" <<<"$ufw_st" || warn "ufw er aktiv uten åpning for port $port – f.eks.: sudo ufw allow 'Nginx Full'"
     fi
     return 0
 }
