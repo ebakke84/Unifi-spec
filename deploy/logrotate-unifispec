@@ -1,0 +1,10 @@
+/var/log/unifispec/*.log {
+    weekly
+    rotate 8
+    missingok
+    notifempty
+    compress
+    delaycompress
+    su unifispec unifispec
+    create 0640 unifispec unifispec
+}

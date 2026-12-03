@@ -9,6 +9,9 @@ Produkter, spørsmål (kriterier) og regler vedlikeholdes i et passordbeskyttet 
 - Beskyttet mot CSRF på alle skjema. Session-cookie er satt med `HttpOnly`, `Secure` og `SameSite=Strict`.
 - Innlogging sperres etter 5 feilede forsøk per IP per 15 minutter. Admin logges ut etter 2 timer uten aktivitet.
 - Admin-passordet settes fra kommandolinjen. Ingen kan derfor «ta» admin-panelet før du har satt det opp.
+- `install.sh` setter opp alt med ett skript: nginx, PHP-FPM, TLS, rettigheter og passord. Admin er låst som standard.
+
+**Kom i gang:** `git clone … && cd Unifi-spec && sudo ./install.sh`. Se [Installasjon](#installasjon).
 
 ---
 
@@ -16,156 +19,120 @@ Produkter, spørsmål (kriterier) og regler vedlikeholdes i et passordbeskyttet 
 
 | Fil / mappe | Innhold |
 |---|---|
+| `install.sh` | Installerer og oppdaterer alt på Ubuntu/Debian med nginx |
 | `index.php` | Salgssiden (spørsmål og bestillingsliste) |
 | `admin.php` | Admin-panel for produkter, kriterier, regler og innstillinger |
 | `lib.php` | Database, beregning, sikkerhet, eksempeldata og layout |
 | `config.php` | Stien til databasen (standard: `/var/lib/unifispec/unifispec.sqlite`) |
 | `app.js`, `style.css` | Frontend |
-| `bin/set-password.php` | CLI-skript som setter eller endrer admin-passordet |
-| `deploy/nginx-unifispec.conf` | Ferdig nginx-oppsett |
-| `deploy/php-fpm-unifispec.conf` | Egen, låst PHP-FPM-pool |
+| `bin/set-password.php` | CLI-skript som setter eller endrer appens admin-passord |
+| `deploy/` | Maler for nginx, PHP-FPM-pool og logrotate (brukes av `install.sh`) |
 
 ---
 
-## Avhengigheter
+## Krav
 
-Testet på Ubuntu 22.04/24.04 og Debian 12.
+- **Ubuntu 26.04** (fungerer også på 24.04 og Debian 12/13)
+- **nginx installert fra apt** (`sudo apt install nginx`)
+- Et **DNS-navn** som peker på serveren, med **port 80 og 443 åpne inn**. Port 80 trengs til Let's Encrypt. Har du eget sertifikat, trengs bare 443.
+
+Skriptet installerer resten selv med apt:
 
 | Pakke | Hvorfor |
 |---|---|
-| `nginx` | Webserver |
-| `php-fpm` (PHP **8.1 eller nyere**) | Kjører PHP-koden |
+| `php-fpm` (PHP 8.1+) | Kjører PHP-koden |
 | `php-sqlite3` | PDO SQLite-driver (database) |
-| `certbot` + `python3-certbot-nginx` | TLS-sertifikat fra Let's Encrypt |
-| `git` | Henter og oppdaterer koden |
-| `sqlite3` *(valgfri)* | Sikkerhetskopi fra kommandolinjen |
+| `certbot` | TLS-sertifikat fra Let's Encrypt (hoppes over med `--cert/--key`) |
+| `sqlite3`, `openssl`, `curl` | Sikkerhetskopi, passord-hashing og kontroll etter installasjon |
 
-Ingen andre PHP-utvidelser er nødvendige. `pdo` og `session` følger med PHP.
+Det trengs ingen Composer, npm eller ekstern database.
 
 ---
 
-## Sikker installasjon (nginx + PHP-FPM)
-
-Eksemplene bruker domenet `spec.example.no`. Bytt det ut overalt.
-
-### 1. Installer pakker
+## Installasjon
 
 ```bash
-sudo apt update
-sudo apt install nginx php-fpm php-sqlite3 certbot python3-certbot-nginx git sqlite3
-php -v      # må være 8.1 eller nyere – noter versjonen (f.eks. 8.3)
+sudo apt install git
+git clone https://github.com/ebakke84/Unifi-spec.git ~/unifi-spec
+cd ~/unifi-spec
+sudo ./install.sh
 ```
 
-### 2. Egen systembruker for appen
+Skriptet spør om:
 
-Appen kjører som egen bruker uten innlogging og uten hjemmemappe. Den er isolert fra andre nettsteder på serveren.
+1. **Domene**, f.eks. `spec.firma.no`.
+2. **E-post til Let's Encrypt.** Den er valgfri og brukes til varsler om sertifikater som snart utløper.
+3. **Om hele nettstedet skal begrenses til IP-nett.** Tomt svar betyr at salgssiden er åpen.
+4. **Om admin skal begrenses til IP-nett**, f.eks. kontornett eller VPN.
+5. **Basic auth foran admin.** Dette er standard. Brukernavn og passord settes i nginx.
+6. **Admin-passord i selve appen.**
+
+Tomt svar på et passordspørsmål betyr at skriptet genererer et sterkt passord og viser det én gang.
+
+Alt kan også gis som flagg, f.eks. for automatisering:
 
 ```bash
-sudo useradd --system --no-create-home --shell /usr/sbin/nologin unifispec
+sudo ./install.sh --domain spec.firma.no --email drift@firma.no \
+                  --admin-allow "10.0.0.0/8,192.168.10.0/24"
 ```
 
-### 3. Hent koden
+| Flagg | Betydning |
+|---|---|
+| `--domain NAVN` | Domenet siden skal ligge på |
+| `--email ADRESSE` | E-post til Let's Encrypt |
+| `--site-allow LISTE` | Begrens **hele** nettstedet til IP-nett (kommaseparert) |
+| `--admin-allow LISTE` | Begrens `admin.php` til IP-nett |
+| `--no-basic-auth` | Ikke bruk basic auth (krever `--admin-allow` eller `--site-allow`) |
+| `--basic-auth-user NAVN` | Brukernavn for basic auth (standard `admin`) |
+| `--cert FIL --key FIL` | Bruk eget sertifikat, f.eks. wildcard, i stedet for Let's Encrypt |
+| `--reconfigure` | Endre lagrede valg (domene, tilgang osv.) |
+| `--reset-passwords` | Sett nytt basic auth- og admin-passord |
+| `--uninstall [--purge]` | Fjern appen. Med `--purge` slettes også database, logger og systembruker |
 
-Koden eies av `root` og er **kun lesbar** for appen. Selv om noen skulle få kjørt kode i PHP, kan de ikke endre filene.
+Valgene lagres i `/etc/unifispec/install.conf` (root, 600).
 
-```bash
-sudo git clone https://github.com/ebakke84/Unifi-spec.git /var/www/unifispec
-sudo chown -R root:root /var/www/unifispec
-sudo find /var/www/unifispec -type d -exec chmod 755 {} \;
-sudo find /var/www/unifispec -type f -exec chmod 644 {} \;
-```
+### Tilgang til admin – standard er låst
 
-> Er repoet privat, bruk en *deploy key* (les-tilgang) eller `gh repo clone`.
+Skriptet nekter å sette opp admin åpent mot internett. Minst én av disse må være på:
 
-### 4. Datamappe utenfor webroot
+| Oppsett | Hvordan |
+|---|---|
+| **Basic auth** (standard) | nginx krever eget brukernavn og passord **før** forespørselen når PHP. Etterpå kommer appens egen innlogging, så det blir to passord. |
+| **IP-begrensning** | `--admin-allow` slipper bare inn kontornett/VPN. Kan kombineres med basic auth. Da må begge krav oppfylles. |
+| **Hele siden intern** | `--site-allow` gjelder både salgssiden og admin. Dette er tryggest når bare egne selgere skal bruke siden. |
 
-Dette er den eneste mappen appen kan skrive til.
+Hvis du virkelig vil ha admin uten noen nginx-beskyttelse, finnes `--admin-open`. Det frarådes.
 
-```bash
-sudo install -d -o unifispec -g unifispec -m 750 /var/lib/unifispec /var/lib/unifispec/sessions
-sudo install -d -o unifispec -g unifispec -m 750 /var/log/unifispec
-```
+### Hva skriptet gjør
 
-### 5. PHP-FPM-pool
+| Steg | Resultat |
+|---|---|
+| Systembruker | `unifispec` uten innlogging og uten hjemmemappe. Appen kjører isolert fra andre nettsteder. |
+| Kode | Bare appfilene kopieres til `/var/www/unifispec`. De eies av `root` og er skrivebeskyttet (644/755), så appen kan ikke endre sin egen kode. `.git`, `deploy/`, README og skript kommer ikke med. |
+| Data | `/var/lib/unifispec` (750, `unifispec`) holder database og sessions utenfor webroot. Dette er den eneste mappen appen kan skrive til. |
+| PHP-FPM | Egen pool som kjører som `unifispec`, med `open_basedir` og uten `display_errors`, `allow_url_fopen`, filopplasting eller `exec`/`shell_exec` m.fl. |
+| TLS | Let's Encrypt via `certbot --webroot`, med automatisk fornying og reload av nginx. Alternativt eget sertifikat. |
+| nginx | HTTP sendes videre til HTTPS. Oppsettet bruker TLS 1.2/1.3 og HSTS. **Bare** `index.php`, `admin.php`, `style.css` og `app.js` kan nås, og alt annet gir 404. Admin har rate limiting og beskyttelse som valgt over. Access-loggen skrives **uten query-string**, så kundenavn og svar ikke havner i loggen. Skriptet kjører `nginx -t` før reload og legger tilbake forrige konfig hvis testen feiler. |
+| Basic auth | Passordet lagres som SHA-512-crypt i `/etc/nginx/unifispec.htpasswd` (root:www-data 640). |
+| Admin-passord | Settes med `bin/set-password.php` som `unifispec`, slik at databasen får riktig eier. |
+| Logrotate | PHP-feilloggen i `/var/log/unifispec` roteres ukentlig. |
+| Kontroll | Skriptet sjekker til slutt at interne filer (`lib.php`, `config.php`, `.git` osv.) **ikke** kan nås, og at admin svarer 401/403 uten innlogging. |
 
-```bash
-PHPV=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
-sudo cp /var/www/unifispec/deploy/php-fpm-unifispec.conf /etc/php/$PHPV/fpm/pool.d/unifispec.conf
-sudo php-fpm$PHPV -t && sudo systemctl reload php$PHPV-fpm
-ls -l /run/php/unifispec.sock     # skal eies av www-data
-```
-
-Hva poolen gjør:
-
-- Kjører som `unifispec`, ikke `www-data`.
-- `open_basedir` gir PHP tilgang bare til `/var/www/unifispec` og `/var/lib/unifispec`.
-- Sessions lagres i appens egen mappe, adskilt fra andre PHP-apper.
-- Disse er slått av: `display_errors`, `allow_url_fopen`, `file_uploads` og funksjoner som kjører systemkommandoer (`exec`, `shell_exec` osv.).
-
-### 6. TLS-sertifikat
-
-DNS for domenet må peke på serveren før du kjører dette.
-
-```bash
-sudo certbot certonly --nginx -d spec.example.no
-```
-
-Certbot setter selv opp automatisk fornying (`systemctl list-timers | grep certbot`).
-
-### 7. nginx
-
-```bash
-sudo cp /var/www/unifispec/deploy/nginx-unifispec.conf /etc/nginx/sites-available/unifispec
-sudo sed -i 's/spec.example.no/DITT.DOMENE.no/g' /etc/nginx/sites-available/unifispec
-sudo ln -s /etc/nginx/sites-available/unifispec /etc/nginx/sites-enabled/
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-Hva oppsettet gjør:
-
-- HTTP sendes videre til HTTPS. Oppsettet bruker bare TLS 1.2/1.3 og sender HSTS.
-- **Bare** `index.php`, `admin.php`, `style.css` og `app.js` kan nås fra nett. Alt annet gir 404, også `lib.php`, `config.php`, `bin/`, `deploy/`, `.git/` og `README.md`.
-- POST mot `admin.php` er begrenset til 20 forespørsler per minutt per IP. Dette kommer i tillegg til sperren i selve appen.
-- `server_tokens off`, og forespørsler kan være maks 64 kB.
-
-> **Anbefalt:** begrens `admin.php` til internt nett eller VPN. Fjern `#` foran `allow`/`deny` i `location = /admin.php` og tilpass til dine nett. Salgssiden kan fortsatt være åpen.
->
-> Skal også **salgssiden** bare være intern, legg samme `allow`/`deny` inn i `location = /index.php`. Du kan også bruke `auth_basic` på hele `server`-blokken.
-
-### 8. Sett admin-passord
-
-Kjør skriptet som `unifispec`, slik at databasen får riktig eier:
-
-```bash
-sudo -u unifispec php /var/www/unifispec/bin/set-password.php
-```
-
-Databasen opprettes med eksempeldata første gang. Logg inn på `https://DITT.DOMENE.no/admin.php`.
-
-Har du glemt passordet, kjører du samme kommando på nytt. Kommandoen nullstiller også eventuelle innloggingssperrer.
-
-### 9. Sjekk at alt er låst
-
-```bash
-D=https://DITT.DOMENE.no
-for f in lib.php config.php bin/set-password.php README.md .git/config deploy/nginx-unifispec.conf; do
-  printf '%-32s %s\n' "$f" "$(curl -s -o /dev/null -w '%{http_code}' $D/$f)"
-done                                  # alle skal gi 404
-curl -sI $D/ | grep -iE 'strict-transport|content-security|x-frame'
-sudo ls -l /var/lib/unifispec          # unifispec.sqlite eid av unifispec, 640/644
-```
+Bruker serveren `ufw`, må web være åpnet: `sudo ufw allow 'Nginx Full'`. Skriptet varsler hvis det mangler.
 
 ---
 
 ## Oppdatering
 
 ```bash
-cd /var/www/unifispec
-sudo git pull
-sudo systemctl reload php$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')-fpm
+cd ~/unifi-spec
+git pull
+sudo ./install.sh
 ```
 
-Databaseskjemaet oppdateres automatisk ved neste sidevisning. Endringer i `deploy/` må kopieres inn manuelt, som i steg 5 og 7.
+Lagrede valg og passord beholdes, og databaseskjemaet oppdateres automatisk. Koden byttes ut i én operasjon, så siden aldri står halvveis oppdatert.
+
+Glemt passord? Kjør `sudo ./install.sh --reset-passwords`.
 
 ## Sikkerhetskopi
 
