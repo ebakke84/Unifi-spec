@@ -218,7 +218,7 @@ Gjenoppretting gjør du ved å stoppe PHP-FPM, legge kopien tilbake som `unifisp
 
 ## Eksempeldata
 
-Ved første oppstart legges standardoppsettet inn: brannmur (UCG-Fiber / UXG-Fiber), WiFi 6 (U6-Pro, U6-Mesh-Pro), WiFi 7 (U7-Pro-XG, U7-Pro-XGS), switcher (USW-Pro og USW-Pro-Max 24/48 PoE, USW-Aggregation, USW-WAN-RJ45) og 7 spørsmål med regler. Under **Admin → Innstillinger → Tilbakestill** kan du laste det inn på nytt. **Sjekk SKU-er og tommelfingerregler mot gjeldende UniFi-sortiment før appen tas i bruk.** Alt kan endres eller slettes i admin-panelet.
+Ved første oppstart legges standardoppsettet inn: brannmur (UCG-Fiber / UXG-Fiber), WiFi 6 (U6-Pro, U6-Mesh-Pro), WiFi 7 (U7-Pro-XG, U7-Pro-XGS), switcher (USW-Pro og USW-Pro-Max 24/48 PoE, USW-Aggregation, USW-WAN-RJ45), fibermoduler (UACC-OM-SM-10G-D-2) og 7 spørsmål med regler. Under **Admin → Innstillinger → Tilbakestill** kan du laste det inn på nytt. **Sjekk SKU-er og tommelfingerregler mot gjeldende UniFi-sortiment før appen tas i bruk.** Alt kan endres eller slettes i admin-panelet.
 
 ## Lokal testing
 

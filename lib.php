@@ -121,6 +121,7 @@ function seed(PDO $db): void {
         ['USW-Pro-Max-24-PoE', 'Switch Pro Max 24 PoE (400W)', 'Switch', '24-ports switch med strøm (PoE), 2,5G-porter og Etherlighting.', 32],
         ['USW-Pro-Max-48-PoE', 'Switch Pro Max 48 PoE (720W)', 'Switch', '48-ports switch med strøm (PoE), 2,5G-porter og Etherlighting.', 33],
         ['USW-Aggregation', 'Switch Aggregation', 'Switch', 'Kjerneswitch med 8 × 10G fiberporter. Kobler sammen flere switcher/tekniske rom med fiber.', 34],
+        ['UACC-OM-SM-10G-D-2', '10G Single-Mode fibermodul (2-pakning)', 'Tilbehør', 'To SFP+-moduler for én fiberlink (én i hver ende). Single-mode, LC-kontakt, opptil 10 km.', 40],
         ['USW-WAN-RJ45', 'WAN Switch RJ45', 'Switch', 'ISP-switch: kobler to brannmurer i HA (Shadow Mode) til én internettlinje. Krever gatewayer som støtter Shadow Mode.', 35],
     ];
     $pid = [];
@@ -171,18 +172,21 @@ function seed(PDO $db): void {
     $pro    = $opt($c5, 'Pro Max (anbefalt)', 1);
     $proStd = $opt($c5, 'Pro (rimeligst)', 2);
 
+    // 7. Fiber mellom rom/etasjer → kjerneswitch
+    $c7 = $crit('Skal flere tekniske rom eller etasjer kobles sammen med fiber?', 'Velg ja hvis det blir switcher på mer enn ett sted i bygget. Fibermoduler legges til automatisk (én 2-pakning per switch).', 'choice', '', 70);
+    $fja = $opt($c7, 'Ja', 1);
+    $opt($c7, 'Nei', 2);
+    $rule($c7, $fja, null, null, null, null, 'USW-Aggregation');
+
+
     // 6. Antall kablede enheter → 24/48-port
     $c6 = $crit('Hvor mange enheter skal kobles til med kabel?', 'Tell PC-er, skrivere, IP-telefoner, kameraer OG tilgangspunkter.', 'number', 'enheter', 60);
     $rule($c6, null, 1,  22,   null, $pro,    'USW-Pro-Max-24-PoE');
     $rule($c6, null, 23, null, 44,   $pro,    'USW-Pro-Max-48-PoE');
     $rule($c6, null, 1,  22,   null, $proStd, 'USW-Pro-24-PoE');
     $rule($c6, null, 23, null, 44,   $proStd, 'USW-Pro-48-PoE');
-
-    // 7. Fiber mellom rom/etasjer → kjerneswitch
-    $c7 = $crit('Skal flere tekniske rom eller etasjer kobles sammen med fiber?', 'Velg ja hvis det blir switcher på mer enn ett sted i bygget.', 'choice', '', 70);
-    $fja = $opt($c7, 'Ja', 1);
-    $opt($c7, 'Nei', 2);
-    $rule($c7, $fja, null, null, null, null, 'USW-Aggregation');
+    // Fibermoduler: én 2-pakning per switch (samme utregning som switchene) når fiber er valgt
+    $rule($c6, null, 1,  null, 44,   $fja,    'UACC-OM-SM-10G-D-2');
 
     $db->commit();
     if (setting('site_title') === null) set_setting('site_title', 'UniFi Spec');
@@ -237,9 +241,10 @@ function calculate(array $answers): array {
     foreach (db()->query("SELECT id FROM criteria WHERE type='choice' AND active=1") as $c) {
         if (!empty($answers[$c['id']])) $chosen[(int)$answers[$c['id']]] = true;
     }
-    $rules = $db->query('SELECT r.*, c.type, c.title, c.unit, o.label AS opt_label, co.label AS cond_label
+    $rules = $db->query('SELECT r.*, c.type, c.title, c.unit, o.label AS opt_label, co.label AS cond_label, cc.title AS cond_title
         FROM rules r JOIN criteria c ON c.id=r.criterion_id AND c.active=1
         LEFT JOIN options o ON o.id=r.option_id LEFT JOIN options co ON co.id=r.cond_option_id
+        LEFT JOIN criteria cc ON cc.id=co.criterion_id
         ORDER BY c.sort, c.id, r.id')->fetchAll();
     $lines = [];
     foreach ($rules as $r) {
@@ -260,7 +265,7 @@ function calculate(array $answers): array {
             if ($r['per_val'] !== null && (float)$r['per_val'] > 0) $qty *= (int)ceil($n / (float)$r['per_val']);
             $why = $r['title'] . ' → ' . fmt_num($n) . ' ' . $r['unit'];
         }
-        if ($r['cond_label']) $why .= ' (' . $r['cond_label'] . ')';
+        if ($r['cond_label']) $why .= ' · ' . rtrim($r['cond_title'], '?') . ': ' . $r['cond_label'];
         if ($qty <= 0) continue;
         $pid = (int)$r['product_id'];
         $lines[$pid]['qty'] = ($lines[$pid]['qty'] ?? 0) + $qty;

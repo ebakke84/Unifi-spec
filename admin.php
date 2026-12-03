@@ -374,7 +374,7 @@ page_head('Admin', 'admin'); ?>
 <div class="card danger-zone">
   <h2>Tilbakestill til standardoppsett</h2>
   <p class="muted">Sletter <strong>alle</strong> produkter, kriterier og regler og legger inn standardlisten på nytt
-    (UCG-/UXG-Fiber, U6-Pro, U6-Mesh-Pro, U7-Pro-XG/XGS, USW-Pro/Pro Max 24/48 PoE, USW-Aggregation, USW-WAN-RJ45).
+    (UCG-/UXG-Fiber, U6-Pro, U6-Mesh-Pro, U7-Pro-XG/XGS, USW-Pro/Pro Max 24/48 PoE, USW-Aggregation, USW-WAN-RJ45, fibermoduler UACC-OM-SM-10G-D-2).
     Passord og innstillinger beholdes. Last gjerne ned JSON-kopi først.</p>
   <form method="post" class="row" data-confirm="Slette alle produkter, kriterier og regler og laste inn standardoppsettet?">
     <?= csrf_field() ?><input type="hidden" name="a" value="reset_defaults">
