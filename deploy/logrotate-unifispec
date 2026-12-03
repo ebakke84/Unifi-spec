@@ -1,3 +1,4 @@
+# Administreres av UniFi Spec install.sh – endringer overskrives
 /var/log/unifispec/*.log {
     weekly
     rotate 8

@@ -1,73 +1,107 @@
 #!/usr/bin/env bash
 # UniFi Spec – installasjon og oppdatering
-# For Ubuntu (testet mot 26.04) / Debian med nginx installert fra apt.
+# For Ubuntu (laget for 26.04) / Debian med nginx installert fra apt.
+# Laget for å kunne kjøres på en server med andre nettsteder og PHP-apper:
+# skriptet sjekker konflikter først, viser en plan og endrer ingenting før du bekrefter.
 #
-#   sudo ./install.sh                         # første installasjon (spør om det som trengs)
-#   sudo ./install.sh                         # senere kjøringer = oppdatering med lagrede valg
-#   sudo ./install.sh --reconfigure           # endre domene, tilgang osv.
-#   sudo ./install.sh --help                  # alle valg
+#   sudo ./install.sh --check        # kun kontroller + plan, endrer ingenting
+#   sudo ./install.sh                # installer (spør om det som trengs)
+#   sudo ./install.sh                # senere: oppdater med lagrede valg
+#   sudo ./install.sh --help
 set -Eeuo pipefail
+umask 022
 
-# ---------- Faste stier ----------
-APP_USER=unifispec
-APP_DIR=/var/www/unifispec
-DATA_DIR=/var/lib/unifispec
-LOG_DIR=/var/log/unifispec
-ACME_DIR=/var/www/letsencrypt
-CONF_DIR=/etc/unifispec
-CONF_FILE=$CONF_DIR/install.conf
-HTPASSWD=/etc/nginx/unifispec.htpasswd
-NGINX_SITE=/etc/nginx/sites-available/unifispec
-NGINX_LINK=/etc/nginx/sites-enabled/unifispec
-LOGROTATE=/etc/logrotate.d/unifispec
-DB=$DATA_DIR/unifispec.sqlite
+# ---------- Faste navn og stier ----------
+readonly MARKER="Administreres av UniFi Spec install.sh"
+readonly APP_USER=unifispec
+readonly APP_DIR=/var/www/unifispec
+readonly DATA_DIR=/var/lib/unifispec
+readonly LOG_DIR=/var/log/unifispec
+readonly ACME_DIR=/var/www/letsencrypt
+readonly CONF_DIR=/etc/unifispec
+readonly CONF_FILE=$CONF_DIR/install.conf
+readonly HTPASSWD=/etc/nginx/unifispec.htpasswd
+readonly NGINX_SITE=/etc/nginx/sites-available/unifispec
+readonly NGINX_LINK=/etc/nginx/sites-enabled/unifispec
+readonly LOGROTATE=/etc/logrotate.d/unifispec
+readonly FPM_SOCK=/run/php/unifispec.sock
+readonly DB=$DATA_DIR/unifispec.sqlite
 SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-APP_FILES=(index.php admin.php lib.php config.php app.js style.css bin/set-password.php)
+readonly SRC_DIR
+readonly APP_FILES=(index.php admin.php lib.php config.php app.js style.css bin/set-password.php)
+# Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
+readonly NGINX_NAMES='unifispec_(post_key|post|admin|ssl|noquery|from_proxy|https)'
 
-# ---------- Valg (kan settes med flagg eller lagres i $CONF_FILE) ----------
+# Reserveliste hvis Cloudflare sine IP-lister ikke kan hentes (https://www.cloudflare.com/ips/)
+readonly CF_FALLBACK="173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32"
+
+# ---------- Valg (flagg, spørsmål eller lagret i $CONF_FILE) ----------
 DOMAIN=""
+TLS=""                 # letsencrypt | custom | none
 EMAIL=""
-SITE_ALLOW=""          # kommaseparert, f.eks. "10.0.0.0/8,192.168.0.0/16" – tom = salgssiden er åpen
-ADMIN_ALLOW=""         # kommaseparert – tom = ingen IP-begrensning på admin
-BASIC_AUTH=yes         # nginx basic auth foran admin.php
+CERT="" KEY=""
+PROXY=""               # none | cloudflare | other
+TRUSTED_PROXIES=""     # for PROXY=other
+ORIGIN_LOCK=yes        # bak proxy: avvis trafikk som ikke kommer fra proxyen
+SITE_ALLOW=""
+ADMIN_ALLOW=""
+BASIC_AUTH=yes
 BASIC_USER=admin
-CERT=""                # eget sertifikat (fullchain) – tom = Let's Encrypt
-KEY=""
 ADMIN_OPEN=no
+INSECURE_HTTP=no
+PHPV=""
 
-RECONFIGURE=no
-RESET_PASSWORDS=no
-UNINSTALL=no
-PURGE=no
-GENERATED=()           # passord som er generert i denne kjøringen (vises til slutt)
+CHECK_ONLY=no RECONFIGURE=no RESET_PASSWORDS=no ASSUME_YES=no UNINSTALL=no PURGE=no
+INSTALLED=no
+declare -A SET=()      # hvilke valg som er gitt som flagg (vinner over lagrede)
+PLAN=() PKGS=() GENERATED=() WARNINGS=()
+PROXY_CIDRS=""
+HAVE_IPV6=yes
+SSL_CERT="" SSL_KEY=""
 
-# ---------- Hjelpere ----------
-c_ok=$'\e[32m'; c_warn=$'\e[33m'; c_err=$'\e[31m'; c_b=$'\e[1m'; c_0=$'\e[0m'
-[[ -t 1 ]] || { c_ok=; c_warn=; c_err=; c_b=; c_0=; }
-step() { echo; echo "${c_b}==> $*${c_0}"; }
-ok()   { echo "  ${c_ok}✓${c_0} $*"; }
-warn() { echo "  ${c_warn}!${c_0} $*"; }
-die()  { echo "${c_err}FEIL:${c_0} $*" >&2; exit 1; }
-trap 'die "uventet feil på linje $LINENO: $BASH_COMMAND"' ERR
+# ---------- Utskrift ----------
+if [[ -t 1 ]]; then B=$'\e[1m' G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' N=$'\e[0m'; else B= G= Y= R= N=; fi
+step() { echo; echo "${B}==> $*${N}"; }
+ok()   { echo "  ${G}✓${N} $*"; }
+warn() { echo "  ${Y}!${N} $*"; WARNINGS+=("$*"); }
+info() { echo "    $*"; }
+die()  { echo; echo "${R}STOPP:${N} $*" >&2; exit 1; }
+trap 'echo "${R}Uventet feil på linje $LINENO:${N} $BASH_COMMAND" >&2; exit 1' ERR
 interactive() { [[ -t 0 ]]; }
 
 usage() {
-    cat <<EOF
+cat <<EOF
 Bruk: sudo $0 [valg]
 
-  --domain NAVN          Domenet siden skal ligge på (påkrevd første gang)
-  --email ADRESSE        E-post til Let's Encrypt (varsler om utløp)
-  --site-allow LISTE     Begrens HELE nettstedet til IP-nett, f.eks. "10.0.0.0/8,192.168.1.0/24"
-  --admin-allow LISTE    Begrens admin.php til IP-nett (i tillegg til basic auth)
-  --no-basic-auth        Ikke bruk basic auth foran admin (krever --admin-allow)
-  --basic-auth-user NAVN Brukernavn for basic auth (standard: admin)
-  --admin-open           Tillat admin uten noen nginx-beskyttelse (frarådes)
-  --cert FIL --key FIL   Bruk eget sertifikat i stedet for Let's Encrypt
-  --reconfigure          Spør/endre innstillinger på nytt i stedet for å bruke lagrede
-  --reset-passwords      Sett nytt basic auth- og admin-passord
-  --uninstall            Fjern appen (beholder databasen)
-  --purge                Sammen med --uninstall: slett også database, logger og systembruker
-  -h, --help             Denne hjelpen
+Generelt
+  --check                  Kjør alle kontroller og vis plan – endrer ingenting
+  -y, --yes                Ikke spør om bekreftelse (for automatisering)
+  --reconfigure            Spør om innstillinger på nytt (ellers brukes lagrede)
+  --reset-passwords        Sett nytt basic auth- og admin-passord
+  --uninstall [--purge]    Fjern appen (--purge: også database, logger, systembruker)
+
+Domene og SSL
+  --domain NAVN            Domenet siden skal ligge på
+  --tls letsencrypt        Sertifikat fra Let's Encrypt (standard)
+  --tls custom --cert F --key F
+                           Eget sertifikat, f.eks. Cloudflare Origin Certificate eller wildcard
+  --tls none               Ingen SSL på serveren (kun port 80) – for bruk bak Cloudflare/proxy
+  --email ADRESSE          E-post til Let's Encrypt
+
+Proxy foran serveren
+  --proxy none             Ingen proxy (standard)
+  --proxy cloudflare       Cloudflare-proxy: henter ekte klient-IP fra CF-Connecting-IP
+  --proxy other --trusted-proxies LISTE
+                           Annen reverse proxy / load balancer (X-Forwarded-For)
+  --no-origin-lock         Tillat også trafikk direkte til serveren utenom proxyen (frarådes)
+
+Tilgang
+  --site-allow LISTE       Begrens HELE nettstedet til IP-nett, kommaseparert
+  --admin-allow LISTE      Begrens admin.php til IP-nett
+  --no-basic-auth          Ingen basic auth foran admin (krever IP-begrensning)
+  --basic-auth-user NAVN   Brukernavn for basic auth (standard: admin)
+  --admin-open             Tillat admin uten nginx-beskyttelse (frarådes)
+  --insecure-http          Tillat HTTP uten SSL og uten proxy (kun for test)
 
 Lagrede valg: $CONF_FILE
 EOF
@@ -76,391 +110,890 @@ EOF
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --domain)          DOMAIN=${2:?}; shift ;;
-            --email)           EMAIL=${2:?}; shift ;;
-            --site-allow)      SITE_ALLOW=${2-}; shift ;;
-            --admin-allow)     ADMIN_ALLOW=${2-}; shift ;;
-            --no-basic-auth)   BASIC_AUTH=no ;;
-            --basic-auth-user) BASIC_USER=${2:?}; shift ;;
-            --admin-open)      ADMIN_OPEN=yes ;;
-            --cert)            CERT=${2:?}; shift ;;
-            --key)             KEY=${2:?}; shift ;;
-            --reconfigure)     RECONFIGURE=yes ;;
-            --reset-passwords) RESET_PASSWORDS=yes ;;
-            --uninstall)       UNINSTALL=yes ;;
-            --purge)           PURGE=yes ;;
-            -h|--help)         usage; exit 0 ;;
+            --check)            CHECK_ONLY=yes ;;
+            -y|--yes)           ASSUME_YES=yes ;;
+            --reconfigure)      RECONFIGURE=yes ;;
+            --reset-passwords)  RESET_PASSWORDS=yes ;;
+            --uninstall)        UNINSTALL=yes ;;
+            --purge)            PURGE=yes ;;
+            --domain)           DOMAIN=${2:?}; SET[DOMAIN]=1; shift ;;
+            --tls)              TLS=${2:?}; SET[TLS]=1; shift ;;
+            --email)            EMAIL=${2:?}; SET[EMAIL]=1; shift ;;
+            --cert)             CERT=${2:?}; SET[CERT]=1; shift ;;
+            --key)              KEY=${2:?}; SET[KEY]=1; shift ;;
+            --proxy)            PROXY=${2:?}; SET[PROXY]=1; shift ;;
+            --trusted-proxies)  TRUSTED_PROXIES=${2:?}; SET[TRUSTED_PROXIES]=1; shift ;;
+            --no-origin-lock)   ORIGIN_LOCK=no; SET[ORIGIN_LOCK]=1 ;;
+            --site-allow)       SITE_ALLOW=${2-}; SET[SITE_ALLOW]=1; shift ;;
+            --admin-allow)      ADMIN_ALLOW=${2-}; SET[ADMIN_ALLOW]=1; shift ;;
+            --no-basic-auth)    BASIC_AUTH=no; SET[BASIC_AUTH]=1 ;;
+            --basic-auth-user)  BASIC_USER=${2:?}; SET[BASIC_USER]=1; shift ;;
+            --admin-open)       ADMIN_OPEN=yes; SET[ADMIN_OPEN]=1 ;;
+            --insecure-http)    INSECURE_HTTP=yes; SET[INSECURE_HTTP]=1 ;;
+            -h|--help)          usage; exit 0 ;;
             *) die "ukjent valg: $1 (se --help)" ;;
         esac
         shift
     done
+    if [[ -n $CERT && -z $TLS ]]; then TLS=custom; SET[TLS]=1; fi
+    return 0
 }
 
-gen_pw() { openssl rand -base64 32 | tr -dc 'A-Za-z0-9' | head -c 20; }
-remember_generated() { # vis med en gang (i tilfelle skriptet stopper senere) og igjen til slutt
-    GENERATED+=("$1: $2")
-    echo "  ${c_warn}Generert${c_0} $1: ${c_b}$2${c_0}  ← lagre i passordhvelvet"
-}
+# ---------- Små hjelpere ----------
+gen_pw()       { openssl rand -base64 32 | tr -dc 'A-Za-z0-9' | head -c 20; }
+pkg_installed(){ dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'; }
+has_marker()   { [[ -f $1 ]] && grep -q "$MARKER" "$1"; }
+nginx_version(){ nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1; }
+version_ge()   { [[ "$(printf '%s\n' "$2" "$1" | sort -V | head -1)" == "$2" ]]; }
+plan()         { PLAN+=("$*"); }
+csv_items()    { local IFS=','; local -a a; read -ra a <<<"$1"; local x; for x in "${a[@]}"; do x=${x// /}; [[ -n $x ]] && echo "$x"; done; return 0; }
 
-# Spør om passord (minst 12 tegn). Tomt svar = generer. Resultat i $SECRET.
-ask_secret() {
-    local prompt=$1 a b
-    if ! interactive; then SECRET=$(gen_pw); remember_generated "$prompt" "$SECRET"; return; fi
-    while true; do
-        read -rsp "  $prompt (minst 12 tegn, tom = generer): " a; echo
-        if [[ -z $a ]]; then SECRET=$(gen_pw); remember_generated "$prompt" "$SECRET"; return; fi
-        if (( ${#a} < 12 )); then warn "for kort"; continue; fi
-        read -rsp "  Gjenta: " b; echo
-        [[ $a == "$b" ]] && { SECRET=$a; return; }
-        warn "passordene er ikke like"
-    done
+valid_domain() { [[ $1 =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]]; }
+valid_cidr()   {
+    local ip=${1%/*} pfx=""; [[ $1 == */* ]] && pfx=${1#*/}
+    if [[ $ip =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+        local o; for o in "${BASH_REMATCH[@]:1}"; do (( 10#$o <= 255 )) || return 1; done
+        [[ -z $pfx ]] || { [[ $pfx =~ ^[0-9]{1,2}$ ]] && (( 10#$pfx <= 32 )); }
+    elif [[ $ip =~ ^[0-9A-Fa-f:]+$ && $ip == *:* ]]; then
+        [[ -z $pfx ]] || { [[ $pfx =~ ^[0-9]{1,3}$ ]] && (( 10#$pfx <= 128 )); }
+    else return 1; fi
 }
+valid_cidr_list() { local x; while read -r x; do [[ -z $x ]] || valid_cidr "$x" || return 1; done < <(csv_items "$1"); return 0; }
 
 ask() { # ask VAR "Spørsmål" [standard]
-    local var=$1 q=$2 def=${3-} ans
-    interactive || { printf -v "$var" '%s' "$def"; return; }
-    read -rp "  $q${def:+ [$def]}: " ans
-    printf -v "$var" '%s' "${ans:-$def}"
+    local __v=$1 __q=$2 __def=${3-} __ans=""
+    if ! interactive; then printf -v "$__v" '%s' "$__def"; return 0; fi
+    read -rp "  $__q${__def:+ [$__def]}: " __ans || true
+    printf -v "$__v" '%s' "${__ans:-$__def}"
 }
-
-valid_domain() { [[ $1 =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}$ ]]; }
-valid_cidr_list() { # tom liste er gyldig
-    local item
-    [[ -z $1 ]] && return 0
-    IFS=',' read -ra items <<<"$1"
-    for item in "${items[@]}"; do
-        item=${item// /}
-        [[ $item =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ || $item =~ ^[0-9A-Fa-f:]+:[0-9A-Fa-f:]*(/[0-9]{1,3})?$ ]] || return 1
+ask_choice() { # ask_choice VAR "Spørsmål" standard valg1 valg2 ...
+    local __cv=$1 q=$2 def=$3; shift 3; local reply="" c
+    while true; do
+        ask reply "$q ($(IFS=/; echo "$*"))" "$def"
+        for c in "$@"; do [[ $reply == "$c" ]] && { printf -v "$__cv" '%s' "$c"; return 0; }; done
+        interactive || die "ugyldig svar: $reply"
+        echo "    Svar en av: $*"
     done
 }
-
-# Lager allow/deny-linjer med gitt innrykk
-allow_lines() {
-    local list=$1 indent=$2 item out=""
-    IFS=',' read -ra items <<<"$list"
-    for item in "${items[@]}"; do
-        item=${item// /}; [[ -n $item ]] && out+="${indent}allow ${item};"$'\n'
+ask_yn() { local yn=""; ask yn "$1 (j/n)" "$2"; [[ $yn =~ ^[jJyY] ]]; }
+ask_secret() { # resultat i $SECRET
+    local label=$1 a b
+    if ! interactive; then SECRET=$(gen_pw); remember_generated "$label"; return 0; fi
+    while true; do
+        read -rsp "  $label (minst 12 tegn, tom = generer): " a; echo
+        if [[ -z $a ]]; then SECRET=$(gen_pw); remember_generated "$label"; return 0; fi
+        (( ${#a} >= 12 )) || { echo "    For kort."; continue; }
+        read -rsp "  Gjenta: " b; echo
+        [[ $a == "$b" ]] && { SECRET=$a; return 0; }
+        echo "    Passordene er ikke like."
     done
-    out+="${indent}deny  all;"
-    printf '%s' "$out"
+}
+remember_generated() {
+    GENERATED+=("$1: $SECRET")
+    echo "  ${Y}Generert${N} $1: ${B}$SECRET${N}  ← lagre i passordhvelvet nå"
+}
+confirm() {
+    [[ $ASSUME_YES == yes ]] && return 0
+    interactive || die "ikke-interaktiv kjøring krever --yes (kjør gjerne --check først)"
+    local ans=""; read -rp "  $1 (j/N): " ans || true
+    [[ $ans =~ ^[jJyY] ]]
 }
 
+# ---------- Lagrede valg ----------
+readonly SAVED_VARS=(DOMAIN TLS EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW BASIC_AUTH BASIC_USER ADMIN_OPEN INSECURE_HTTP PHPV)
+load_conf() {
+    [[ -f $CONF_FILE ]] || return 0
+    INSTALLED=yes
+    local line k v
+    # Leses som data (ikke 'source'), kun kjente nøkler
+    while IFS= read -r line; do
+        [[ $line =~ ^([A-Z_]+)=(.*)$ ]] || continue
+        k=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+        [[ " ${SAVED_VARS[*]} " == *" $k "* ]] || continue
+        [[ -n ${SET[$k]+x} ]] && continue                     # flagg vinner
+        if [[ $RECONFIGURE == yes && $k != PHPV ]]; then      # brukes som forslag ved spørsmål
+            v=${v#\'}; v=${v%\'}; printf -v "$k" '%s' "$v"; continue
+        fi
+        v=${v#\'}; v=${v%\'}
+        printf -v "$k" '%s' "$v"
+    done <"$CONF_FILE"
+    return 0
+}
 save_conf() {
-    install -d -m 700 "$CONF_DIR"
-    umask 077
+    install -d -o root -g root -m 700 "$CONF_DIR"
+    local tmp v; tmp=$(mktemp "$CONF_DIR/.install.conf.XXXXXX")
     {
-        echo "# Lagret av install.sh $(date -Is)"
-        for v in DOMAIN EMAIL SITE_ALLOW ADMIN_ALLOW BASIC_AUTH BASIC_USER CERT KEY ADMIN_OPEN; do
-            printf '%s=%q\n' "$v" "${!v}"
-        done
-    } >"$CONF_FILE"
-    umask 022
+        echo "# $MARKER – $(date -Is)"
+        for v in "${SAVED_VARS[@]}"; do printf "%s='%s'\n" "$v" "${!v//\'/}"; done
+    } >"$tmp"
+    chmod 600 "$tmp"; mv "$tmp" "$CONF_FILE"
 }
 
-# ---------- Kontroller ----------
-preflight() {
-    [[ $EUID -eq 0 ]] || die "må kjøres som root (sudo $0)"
-    [[ -r /etc/os-release ]] && . /etc/os-release
-    case "${ID:-}" in
-        ubuntu|debian) ok "${PRETTY_NAME:-$ID}" ;;
-        *) warn "laget for Ubuntu/Debian – fant ${PRETTY_NAME:-ukjent}. Fortsetter likevel." ;;
+# ============================================================
+#  1. KONTROLLER (endrer ingenting)
+# ============================================================
+check_system() {
+    step "System"
+    local id="" pretty=""
+    if [[ -r /etc/os-release ]]; then id=$(. /etc/os-release; echo "${ID:-}"); pretty=$(. /etc/os-release; echo "${PRETTY_NAME:-}"); fi
+    case $id in
+        ubuntu|debian) ok "$pretty" ;;
+        *) die "laget for Ubuntu/Debian – fant ${pretty:-ukjent OS}" ;;
     esac
-    command -v nginx >/dev/null || die "nginx er ikke installert. Kjør: sudo apt install nginx"
-    dpkg -s nginx >/dev/null 2>&1 || dpkg -s nginx-core >/dev/null 2>&1 || dpkg -s nginx-full >/dev/null 2>&1 \
-        || warn "nginx ser ikke ut til å være installert fra apt – snippets/fastcgi-php.conf må finnes"
-    [[ -f /etc/nginx/snippets/fastcgi-php.conf ]] || die "mangler /etc/nginx/snippets/fastcgi-php.conf (nginx fra apt forventes)"
-    for f in "${APP_FILES[@]}" deploy/nginx-unifispec.conf deploy/php-fpm-unifispec.conf deploy/logrotate-unifispec; do
+    command -v systemctl >/dev/null || die "systemd mangler"
+    local f cmd
+    for f in "${APP_FILES[@]}" deploy/php-fpm-unifispec.conf deploy/logrotate-unifispec; do
         [[ -f $SRC_DIR/$f ]] || die "finner ikke $f – kjør skriptet fra en klon av repoet"
     done
-    ok "nginx $(nginx_version)"
+    for cmd in openssl ss dpkg-query runuser; do command -v "$cmd" >/dev/null || die "mangler kommando: $cmd"; done
+    [[ -f /proc/net/if_inet6 ]] || { HAVE_IPV6=no; warn "IPv6 er av på serveren – lytter kun på IPv4"; }
+    ok "nødvendige verktøy finnes"
 }
 
-nginx_version() { nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1; }
-version_ge() { [[ "$(printf '%s\n' "$2" "$1" | sort -V | head -1)" == "$2" ]]; }
+check_nginx() {
+    step "nginx"
+    command -v nginx >/dev/null || die "nginx er ikke installert. Installer først: sudo apt install nginx"
+    local p found=no
+    for p in nginx nginx-core nginx-full nginx-light nginx-extras; do pkg_installed "$p" && found=yes; done
+    [[ $found == yes ]] || die "nginx ser ikke ut til å være installert fra apt"
+    ok "nginx $(nginx_version) fra apt"
+    [[ -f /etc/nginx/snippets/fastcgi-php.conf ]] || die "mangler /etc/nginx/snippets/fastcgi-php.conf"
+    [[ -d /etc/nginx/sites-available && -d /etc/nginx/sites-enabled ]] || die "mangler /etc/nginx/sites-available eller sites-enabled"
 
+    # Eksisterende oppsett må være gyldig FØR vi rører noe
+    if ! nginx -t >/dev/null 2>&1; then
+        nginx -t 2>&1 | sed 's/^/    /' || true
+        die "nåværende nginx-oppsett feiler 'nginx -t'. Rett dette først – skriptet endrer ikke et ødelagt oppsett."
+    fi
+    ok "eksisterende nginx-oppsett er gyldig (nginx -t)"
+
+    local dump others hits clash
+    dump=$(nginx -T 2>/dev/null)
+    grep -qE '^\s*include\s+/etc/nginx/sites-enabled/\*' <<<"$dump" \
+        || die "nginx.conf inkluderer ikke /etc/nginx/sites-enabled/* – tilpasset oppsett, installer manuelt"
+
+    # Alt fra andre filer enn vår egen
+    others=$(awk -v a="$NGINX_SITE" -v b="$NGINX_LINK" '
+        /^# configuration file /{ f=$4; sub(/:$/,"",f); skip=(f==a||f==b); next }
+        !skip' <<<"$dump")
+
+    # Samme server_name i et annet nettsted?
+    hits=$(awk -v a="$NGINX_SITE" -v b="$NGINX_LINK" -v d="$DOMAIN" '
+        /^# configuration file /{ f=$4; sub(/:$/,"",f); next }
+        f!=a && f!=b { sub(/#.*/, ""); buf[f] = buf[f] " " $0 }      # uten kommentarer, hele filen samlet
+        END {
+            for (f in buf) {
+                t = buf[f]; gsub(/[{}]/, ";", t)                     # også én-linjes server { … }
+                n = split(t, st, ";")
+                for (j = 1; j <= n; j++) {
+                    m = split(st[j], w, /[ \t\r\n]+/); k = 1; while (k <= m && w[k] == "") k++
+                    if (w[k] != "server_name") continue
+                    for (i = k + 1; i <= m; i++) if (tolower(w[i]) == tolower(d)) { print f; break }
+                }
+            }
+        }' <<<"$dump" | sort -u)
+    [[ -z $hits ]] || die "domenet $DOMAIN brukes allerede av et annet nettsted i nginx:
+$(sed 's/^/      /' <<<"$hits")"
+    ok "ingen andre nettsteder bruker $DOMAIN"
+
+    # Navnekollisjoner i den felles http-konteksten
+    clash=$(grep -oE "\b${NGINX_NAMES}\b" <<<"$others" | sort -u | tr '\n' ' ' || true)
+    [[ -z $clash ]] || die "nginx-navn som skriptet bruker finnes allerede i annen konfig: $clash"
+    ok "ingen kollisjon med zone-/variabelnavn i andre nettsteder"
+
+    # Våre egne filer – finnes de uten å være laget av oss?
+    if [[ -e $NGINX_SITE ]] && ! has_marker "$NGINX_SITE"; then die "$NGINX_SITE finnes og er ikke laget av dette skriptet"; fi
+    if [[ -L $NGINX_LINK && $(readlink -f "$NGINX_LINK") != "$NGINX_SITE" ]]; then die "$NGINX_LINK peker et annet sted"; fi
+    if [[ -e $NGINX_LINK && ! -L $NGINX_LINK ]]; then die "$NGINX_LINK finnes og er ikke en symlink fra dette skriptet"; fi
+    if [[ -e $HTPASSWD && $INSTALLED == no ]]; then die "$HTPASSWD finnes allerede (ikke fra dette skriptet)"; fi
+    ok "nginx-filene til UniFi Spec er ledige eller våre egne"
+
+    if [[ $TLS != none ]] && ! grep -qE 'listen[^;]*443[^;]*default_server' <<<"$others"; then
+        warn "ingen annen server er default_server på 443 – HTTPS-forespørsler med ukjent vertsnavn kan havne på UniFi Spec"
+    fi
+    return 0
+}
+
+check_ports() {
+    step "Porter"
+    local p line bad="" ports="80"
+    [[ $TLS != none ]] && ports="80 443"
+    for p in $ports; do
+        while IFS= read -r line || [[ -n $line ]]; do
+            [[ -z $line || $line == *'"nginx"'* ]] && continue
+            bad+="      port $p: $line"$'\n'
+        done < <(ss -H -ltnp "sport = :$p" 2>/dev/null || true)
+    done
+    [[ -z $bad ]] || die "andre programmer enn nginx lytter på web-portene:
+$bad      Stopp/flytt dem først (f.eks. apache2)."
+    ok "port ${ports// //} er ledig eller brukt av nginx"
+}
+
+check_php() {
+    step "PHP"
+    local -a fpmv=() cand=()
+    local d v f clash="" cli
+    for d in /etc/php/*/fpm; do [[ -d $d ]] && fpmv+=("$(basename "$(dirname "$d")")"); done
+    if (( ${#fpmv[@]} )); then
+        mapfile -t fpmv < <(printf '%s\n' "${fpmv[@]}" | sort -V)
+        ok "PHP-FPM finnes fra før: ${fpmv[*]} (andre pooler og php.ini endres ikke)"
+    fi
+
+    if [[ -n $PHPV && -d /etc/php/$PHPV/fpm ]]; then
+        ok "bruker PHP $PHPV (fra forrige installasjon)"
+    elif (( ${#fpmv[@]} )); then
+        for v in "${fpmv[@]}"; do version_ge "$v" 8.1 && cand+=("$v"); done
+        (( ${#cand[@]} )) || die "installert PHP-FPM (${fpmv[*]}) er eldre enn 8.1. Installer php8.1-fpm eller nyere ved siden av."
+        cli=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || true)
+        PHPV=${cand[-1]}
+        for v in "${cand[@]}"; do [[ $v == "$cli" ]] && PHPV=$v; done
+        ok "bruker eksisterende PHP $PHPV med egen pool"
+    else
+        PHPV=""
+        PKGS+=(php-fpm php-sqlite3)
+        plan "installere php-fpm og php-sqlite3 (distribusjonens standardversjon)"
+    fi
+
+    if [[ -n $PHPV ]]; then
+        pkg_installed "php$PHPV-fpm" || die "php$PHPV-fpm er ikke installert fra apt (fant /etc/php/$PHPV/fpm)"
+        if ! pkg_installed "php$PHPV-sqlite3"; then
+            PKGS+=("php$PHPV-sqlite3")
+            plan "installere php$PHPV-sqlite3 (blir tilgjengelig for alle PHP $PHPV-pooler, endrer ikke oppførselen deres)"
+        fi
+        [[ -x /usr/bin/php$PHPV ]] || { PKGS+=("php$PHPV-cli"); plan "installere php$PHPV-cli (trengs for å sette admin-passord)"; }
+        if ! "php-fpm$PHPV" -t >/dev/null 2>&1; then
+            "php-fpm$PHPV" -t 2>&1 | sed 's/^/    /' || true
+            die "nåværende PHP $PHPV-FPM-oppsett feiler 'php-fpm$PHPV -t'. Rett dette først."
+        fi
+        ok "eksisterende PHP $PHPV-FPM-oppsett er gyldig"
+    fi
+
+    # Pool-navn / socket brukt av noen andre?
+    for f in /etc/php/*/fpm/pool.d/*.conf /etc/php/*/fpm/php-fpm.conf; do
+        [[ -f $f ]] || continue
+        if [[ $(basename "$f") == unifispec.conf ]]; then
+            has_marker "$f" || die "$f finnes og er ikke laget av dette skriptet"
+            continue
+        fi
+        if grep -qE '^\s*\[unifispec\]|unifispec\.sock' "$f"; then clash+=" $f"; fi
+    done
+    [[ -z $clash ]] || die "PHP-FPM-pool 'unifispec' eller $FPM_SOCK brukes allerede i:$clash"
+    ok "pool-navn og socket er ledige eller våre egne"
+}
+
+check_paths() {
+    step "Filer, mapper og bruker"
+    local p
+    if [[ $INSTALLED == yes ]]; then
+        ok "eksisterende UniFi Spec-installasjon – oppdateres"
+        id "$APP_USER" >/dev/null 2>&1 || die "installasjon er registrert, men systembrukeren $APP_USER mangler"
+        if [[ -e $LOGROTATE ]] && ! has_marker "$LOGROTATE"; then die "$LOGROTATE er ikke laget av dette skriptet"; fi
+        return 0
+    fi
+    for p in "$APP_DIR" "$APP_DIR.new" "$DATA_DIR" "$LOG_DIR" "$CONF_DIR" "$LOGROTATE"; do
+        [[ -e $p ]] && die "$p finnes allerede, men ingen UniFi Spec-installasjon er registrert. Flytt/fjern den først."
+    done
+    id "$APP_USER" >/dev/null 2>&1 && die "systembrukeren $APP_USER finnes allerede (ikke laget av dette skriptet)"
+    getent group "$APP_USER" >/dev/null && die "gruppen $APP_USER finnes allerede"
+    id www-data >/dev/null 2>&1 || die "brukeren www-data mangler (nginx fra apt forventes)"
+    ok "ingen eksisterende filer, mapper eller brukere med samme navn"
+}
+
+check_tools() {
+    pkg_installed sqlite3 || { PKGS+=(sqlite3); plan "installere sqlite3 (sikkerhetskopi)"; }
+    command -v curl >/dev/null || { PKGS+=(curl); plan "installere curl"; }
+    if [[ $TLS == letsencrypt ]] && ! command -v certbot >/dev/null; then
+        PKGS+=(certbot); plan "installere certbot"
+    fi
+    return 0
+}
+
+# ---------- Innstillinger ----------
 configure() {
-    if [[ -f $CONF_FILE && $RECONFIGURE == no ]]; then
-        # Flagg på kommandolinjen vinner over lagrede verdier
-        local d=$DOMAIN e=$EMAIL sa=$SITE_ALLOW aa=$ADMIN_ALLOW ba=$BASIC_AUTH bu=$BASIC_USER c=$CERT k=$KEY ao=$ADMIN_OPEN
-        # shellcheck disable=SC1090
-        . "$CONF_FILE"
-        [[ -n $d ]] && DOMAIN=$d; [[ -n $e ]] && EMAIL=$e; [[ -n $sa ]] && SITE_ALLOW=$sa; [[ -n $aa ]] && ADMIN_ALLOW=$aa
-        [[ $ba == no ]] && BASIC_AUTH=no; [[ $bu != admin ]] && BASIC_USER=$bu
-        [[ -n $c ]] && CERT=$c; [[ -n $k ]] && KEY=$k; [[ $ao == yes ]] && ADMIN_OPEN=yes
-        ok "bruker lagrede innstillinger fra $CONF_FILE (oppdatering)"
-        return
-    fi
-
     step "Innstillinger"
-    [[ -n $DOMAIN ]] || ask DOMAIN "Domene (f.eks. spec.firma.no)"
-    [[ -n $DOMAIN ]] || die "domene mangler (--domain)"
-    if [[ -z $CERT ]]; then
-        [[ -n $EMAIL ]] || ask EMAIL "E-post til Let's Encrypt (tom = ingen)"
+    if [[ $INSTALLED == yes && $RECONFIGURE == no ]]; then
+        ok "bruker lagrede innstillinger (endre med --reconfigure)"; return 0
     fi
-    if interactive && [[ $RECONFIGURE == yes || ! -f $CONF_FILE ]]; then
+    if interactive; then
+        while [[ -z ${SET[DOMAIN]+x} ]]; do
+            ask DOMAIN "Domene (f.eks. spec.firma.no)" "$DOMAIN"
+            valid_domain "$DOMAIN" && break; echo "    Ugyldig domene."
+        done
+
+        if [[ -z ${SET[TLS]+x} ]]; then
+            if ask_yn "Skal serveren ha eget SSL-sertifikat? (n = Cloudflare/proxy tar seg av SSL)" "$([[ $TLS == none ]] && echo n || echo j)"; then
+                ask_choice TLS "Type sertifikat" "$([[ $TLS == custom ]] && echo custom || echo letsencrypt)" letsencrypt custom
+            else
+                TLS=none
+            fi
+        fi
+        if [[ $TLS == custom && -z ${SET[CERT]+x} ]]; then
+            ask CERT "Sti til sertifikat (fullchain, PEM)" "$CERT"
+            ask KEY  "Sti til privat nøkkel (PEM)" "$KEY"
+        fi
+        if [[ $TLS == letsencrypt && -z ${SET[EMAIL]+x} ]]; then ask EMAIL "E-post til Let's Encrypt (tom = ingen)" "$EMAIL"; fi
+
+        if [[ -z ${SET[PROXY]+x} ]]; then
+            ask_choice PROXY "Står det en proxy foran serveren" "${PROXY:-$([[ $TLS == none ]] && echo cloudflare || echo none)}" none cloudflare other
+        fi
+        if [[ $PROXY == other && -z ${SET[TRUSTED_PROXIES]+x} ]]; then
+            ask TRUSTED_PROXIES "IP-nett til proxyen (kommaseparert)" "$TRUSTED_PROXIES"
+        fi
+        if [[ $TLS == none && $PROXY == none && $INSECURE_HTTP != yes ]]; then
+            warn "uten SSL og uten proxy går passord og data ukryptert over nettet"
+            if ask_yn "Fortsette med ren HTTP (kun for test)?" n; then INSECURE_HTTP=yes; else die "avbrutt – velg SSL eller proxy"; fi
+        fi
+
         echo
-        echo "  Tilgang. Oppgi IP-nett kommaseparert (f.eks. 10.0.0.0/8,192.168.1.0/24)."
-        ask SITE_ALLOW  "Begrens HELE nettstedet til disse nettene (tom = salgssiden er åpen)" "$SITE_ALLOW"
-        ask ADMIN_ALLOW "Begrens admin til disse nettene (tom = ingen IP-begrensning)" "$ADMIN_ALLOW"
-        local yn; ask yn "Basic auth (ekstra passord i nginx) foran admin? (j/n)" "$([[ $BASIC_AUTH == yes ]] && echo j || echo n)"
-        [[ $yn =~ ^[jJyY] ]] && BASIC_AUTH=yes || BASIC_AUTH=no
-        [[ $BASIC_AUTH == yes ]] && ask BASIC_USER "Brukernavn for basic auth" "$BASIC_USER"
+        echo "  Tilgang – IP-nett kommaseparert, f.eks. 10.0.0.0/8,192.168.1.0/24 (tom = ingen begrensning)"
+        [[ -n ${SET[SITE_ALLOW]+x} ]]  || ask SITE_ALLOW  "Begrens HELE nettstedet til" "$SITE_ALLOW"
+        [[ -n ${SET[ADMIN_ALLOW]+x} ]] || ask ADMIN_ALLOW "Begrens admin til" "$ADMIN_ALLOW"
+        if [[ -z ${SET[BASIC_AUTH]+x} ]]; then
+            if ask_yn "Basic auth (ekstra passord i nginx) foran admin?" "$([[ $BASIC_AUTH == yes ]] && echo j || echo n)"; then BASIC_AUTH=yes; else BASIC_AUTH=no; fi
+        fi
+        if [[ $BASIC_AUTH == yes && -z ${SET[BASIC_USER]+x} ]]; then ask BASIC_USER "Brukernavn for basic auth" "$BASIC_USER"; fi
     fi
+    TLS=${TLS:-letsencrypt}
+    PROXY=${PROXY:-none}
+    ok "valg registrert"
 }
 
 validate() {
-    valid_domain "$DOMAIN"            || die "ugyldig domene: $DOMAIN"
-    valid_cidr_list "$SITE_ALLOW"     || die "ugyldig IP-liste i --site-allow: $SITE_ALLOW"
-    valid_cidr_list "$ADMIN_ALLOW"    || die "ugyldig IP-liste i --admin-allow: $ADMIN_ALLOW"
-    [[ $BASIC_USER =~ ^[A-Za-z0-9._-]+$ ]] || die "ugyldig brukernavn for basic auth"
+    [[ -n $DOMAIN ]]                 || die "domene mangler (--domain)"
+    valid_domain "$DOMAIN"           || die "ugyldig domene: $DOMAIN"
+    [[ $TLS =~ ^(letsencrypt|custom|none)$ ]]   || die "--tls må være letsencrypt, custom eller none"
+    [[ $PROXY =~ ^(none|cloudflare|other)$ ]]   || die "--proxy må være none, cloudflare eller other"
+    valid_cidr_list "$SITE_ALLOW"      || die "ugyldig IP-liste (site-allow): $SITE_ALLOW"
+    valid_cidr_list "$ADMIN_ALLOW"     || die "ugyldig IP-liste (admin-allow): $ADMIN_ALLOW"
+    valid_cidr_list "$TRUSTED_PROXIES" || die "ugyldig IP-liste (trusted-proxies): $TRUSTED_PROXIES"
+    [[ $BASIC_USER =~ ^[A-Za-z0-9._-]{1,32}$ ]] || die "ugyldig brukernavn for basic auth"
+    if [[ -n $EMAIL && ! $EMAIL =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then die "ugyldig e-post: $EMAIL"; fi
+
+    if [[ $TLS == custom ]]; then
+        [[ -r $CERT && -r $KEY ]] || die "finner ikke sertifikat/nøkkel: '$CERT' / '$KEY'"
+        openssl x509 -in "$CERT" -noout 2>/dev/null || die "$CERT er ikke et gyldig PEM-sertifikat"
+        openssl pkey -in "$KEY" -noout 2>/dev/null  || die "$KEY er ikke en gyldig PEM-nøkkel"
+        [[ $(openssl x509 -in "$CERT" -noout -pubkey | openssl sha256) == "$(openssl pkey -in "$KEY" -pubout | openssl sha256)" ]] \
+            || die "sertifikat og nøkkel hører ikke sammen"
+        openssl x509 -in "$CERT" -noout -checkend 0 >/dev/null || die "sertifikatet $CERT er utløpt"
+        openssl x509 -in "$CERT" -noout -checkhost "$DOMAIN" 2>/dev/null | grep -q 'does match' \
+            || warn "sertifikatet ser ikke ut til å gjelde $DOMAIN"
+        openssl x509 -in "$CERT" -noout -checkend $((30*86400)) >/dev/null || warn "sertifikatet utløper innen 30 dager"
+        [[ $CERT == /etc/* || $CERT == /usr/* ]] || warn "sertifikatet ligger i $(dirname "$CERT") – flytt gjerne til /etc/ssl/ så det ikke slettes ved et uhell"
+    fi
+    if [[ $PROXY == other && -z $TRUSTED_PROXIES ]]; then die "--proxy other krever --trusted-proxies"; fi
+    if [[ $TLS == none && $PROXY == none && $INSECURE_HTTP != yes ]]; then
+        die "--tls none uten proxy betyr ukryptert trafikk. Bruk --proxy cloudflare/other, eller --insecure-http for test."
+    fi
     if [[ $BASIC_AUTH == no && -z $ADMIN_ALLOW && -z $SITE_ALLOW && $ADMIN_OPEN != yes ]]; then
-        die "admin ville vært åpent for hele internett. Bruk basic auth, --admin-allow/--site-allow, eller --admin-open hvis du virkelig mener det."
+        die "admin ville vært åpent for hele internett. Bruk basic auth, --admin-allow/--site-allow, eller --admin-open."
     fi
-    if [[ -n $CERT || -n $KEY ]]; then
-        [[ -r $CERT && -r $KEY ]] || die "finner ikke sertifikat/nøkkel: $CERT / $KEY"
+    if [[ $PROXY == cloudflare && $TLS == letsencrypt ]]; then
+        warn "Let's Encrypt bak Cloudflare kan feile («Always Use HTTPS»). Anbefalt: Cloudflare Origin Certificate med --tls custom og SSL-modus Full (strict)."
     fi
+    if [[ $PROXY == cloudflare && $TLS == none ]]; then
+        warn "trafikken mellom Cloudflare og serveren blir ukryptert (Cloudflare «Flexible»). Tryggere: Origin Certificate med --tls custom."
+    fi
+    if [[ $PROXY != none && $ORIGIN_LOCK == no ]]; then
+        warn "uten origin-lås kan serveren nås direkte utenom proxyen"
+    fi
+    return 0
 }
 
-# ---------- Installasjon ----------
+resolve_proxy_ips() {
+    PROXY_CIDRS=""
+    case $PROXY in
+        cloudflare)
+            local list="" x all_ok=yes n=0
+            if command -v curl >/dev/null; then
+                list=$( { curl -fsS --max-time 10 https://www.cloudflare.com/ips-v4 && echo && curl -fsS --max-time 10 https://www.cloudflare.com/ips-v6; } 2>/dev/null | tr -s '\n' ',' ) || list=""
+            fi
+            list=${list%,}
+            while read -r x; do [[ -z $x ]] && continue; n=$((n+1)); valid_cidr "$x" || all_ok=no; done < <(csv_items "$list")
+            if [[ $all_ok == yes ]] && (( n >= 10 )); then
+                PROXY_CIDRS=$list; ok "hentet Cloudflare sine IP-nett ($n stk)"
+            else
+                PROXY_CIDRS=$CF_FALLBACK; warn "kunne ikke hente Cloudflare sine IP-nett – bruker innebygd liste"
+            fi ;;
+        other) PROXY_CIDRS=$TRUSTED_PROXIES ;;
+    esac
+    return 0
+}
+
+show_plan() {
+    step "Plan"
+    case $TLS in
+        letsencrypt) info "SSL        : Let's Encrypt (fornyes automatisk)" ;;
+        custom)      info "SSL        : eget sertifikat $CERT" ;;
+        none)        info "SSL        : ingen på serveren (kun port 80)" ;;
+    esac
+    case $PROXY in
+        none)        info "Proxy      : ingen" ;;
+        cloudflare)  info "Proxy      : Cloudflare – ekte klient-IP fra CF-Connecting-IP$([[ $ORIGIN_LOCK == yes ]] && echo ", kun trafikk via Cloudflare slippes inn")" ;;
+        other)       info "Proxy      : $TRUSTED_PROXIES – X-Forwarded-For$([[ $ORIGIN_LOCK == yes ]] && echo ", kun trafikk via proxyen slippes inn")" ;;
+    esac
+    info "Domene     : $DOMAIN"
+    info "Salgsside  : $([[ -n $SITE_ALLOW ]] && echo "kun fra $SITE_ALLOW" || echo "åpen")"
+    local adm=()
+    [[ $BASIC_AUTH == yes ]] && adm+=("basic auth ($BASIC_USER)")
+    [[ -n $ADMIN_ALLOW ]] && adm+=("kun fra $ADMIN_ALLOW")
+    [[ -z $ADMIN_ALLOW && -n $SITE_ALLOW ]] && adm+=("kun fra $SITE_ALLOW")
+    (( ${#adm[@]} )) || adm+=("kun appens innlogging (--admin-open)")
+    local joined="" a; for a in "${adm[@]}"; do joined+="${joined:+ + }$a"; done
+    info "Admin      : $joined"
+    echo
+    if [[ $INSTALLED == no ]]; then
+        plan "opprette systembruker $APP_USER (ingen innlogging)"
+        plan "opprette $APP_DIR (kode, root-eid, skrivebeskyttet), $DATA_DIR og $LOG_DIR"
+    else
+        plan "oppdatere koden i $APP_DIR (database og passord beholdes)"
+    fi
+    plan "skrive PHP-FPM-pool for PHP ${PHPV:-(ny)} og gjøre graceful reload (andre pooler kjører videre)"
+    if [[ $TLS == letsencrypt && ! -f /etc/letsencrypt/live/$DOMAIN/fullchain.pem ]]; then
+        plan "hente Let's Encrypt-sertifikat for $DOMAIN (certbot --webroot, rører ikke andre sertifikater)"
+    fi
+    plan "skrive $NGINX_SITE, teste med nginx -t og gjøre graceful reload (rulles tilbake ved feil)"
+    plan "skrive $LOGROTATE"
+    local p; for p in "${PLAN[@]}"; do info "• $p"; done
+    echo
+    info "Endres IKKE: nginx.conf, php.ini, andre nettsteder/pooler, default-site, brannmur, andre sertifikater."
+    info "Ingen eksisterende pakker oppgraderes (apt --no-upgrade)."
+}
+
+# ============================================================
+#  2. INSTALLASJON
+# ============================================================
 install_packages() {
     step "Pakker"
-    local pkgs=(php-fpm php-sqlite3 sqlite3 openssl curl)
-    [[ -z $CERT ]] && pkgs+=(certbot)
+    if (( ${#PKGS[@]} == 0 )); then ok "alt som trengs er installert"; return 0; fi
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
-    apt-get install -y -qq "${pkgs[@]}" >/dev/null
-    PHPV=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
-    php -r 'exit(PHP_VERSION_ID >= 80100 ? 0 : 1);' || die "PHP 8.1 eller nyere kreves (fant $PHPV)"
-    php -m | grep -qi '^pdo_sqlite$' || die "pdo_sqlite mangler etter installasjon av php-sqlite3"
-    [[ -d /etc/php/$PHPV/fpm/pool.d ]] || die "finner ikke /etc/php/$PHPV/fpm/pool.d"
-    ok "PHP $PHPV med pdo_sqlite, ${pkgs[*]}"
+    apt-get install -y -qq --no-upgrade --no-install-recommends "${PKGS[@]}" >/dev/null
+    if [[ -z $PHPV ]]; then
+        local d; for d in /etc/php/*/fpm; do [[ -d $d ]] && PHPV=$(basename "$(dirname "$d")"); done
+        [[ -n $PHPV ]] || die "fant ikke PHP-FPM etter installasjon"
+        version_ge "$PHPV" 8.1 || die "PHP $PHPV er for gammel (krever 8.1+)"
+    fi
+    ok "installert: ${PKGS[*]}"
+}
+
+verify_php_modules() {
+    compgen -G "/etc/php/$PHPV/fpm/conf.d/*pdo_sqlite*" >/dev/null || die "pdo_sqlite er ikke aktivert for PHP $PHPV-FPM"
+    "/usr/bin/php$PHPV" -m 2>/dev/null | grep -qi '^pdo_sqlite$' || die "pdo_sqlite mangler for php$PHPV-cli"
+    ok "PHP $PHPV med pdo_sqlite"
 }
 
 create_user_dirs() {
     step "Bruker og mapper"
     if ! id "$APP_USER" >/dev/null 2>&1; then
-        useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$APP_USER"
-        ok "opprettet systembruker $APP_USER"
-    else
-        ok "systembruker $APP_USER finnes"
+        useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$APP_USER"
+        ok "systembruker $APP_USER"
     fi
     install -d -o "$APP_USER" -g "$APP_USER" -m 750 "$DATA_DIR" "$DATA_DIR/sessions" "$LOG_DIR"
-    find "$DATA_DIR" -mindepth 1 -exec chown "$APP_USER:$APP_USER" {} +
-    install -d -o root -g root -m 755 "$ACME_DIR"
-    ok "$DATA_DIR (750, $APP_USER) – database og sessions"
-    ok "$LOG_DIR (750, $APP_USER) – PHP-feillogg"
+    find "$DATA_DIR" "$LOG_DIR" -mindepth 1 \( ! -user "$APP_USER" -o ! -group "$APP_USER" \) -exec chown "$APP_USER:$APP_USER" {} +
+    [[ -d $ACME_DIR ]] || install -d -o root -g root -m 755 "$ACME_DIR"
+    ok "$DATA_DIR og $LOG_DIR (750, $APP_USER)"
 }
 
 deploy_code() {
     step "Kode → $APP_DIR"
-    local new=$APP_DIR.new f
-    rm -rf "$new"
+    local new=$APP_DIR.new old=$APP_DIR.old f
+    rm -rf "$new" "$old"
     install -d -o root -g root -m 755 "$new" "$new/bin"
-    for f in "${APP_FILES[@]}"; do
-        install -o root -g root -m 644 "$SRC_DIR/$f" "$new/$f"
-    done
-    if [[ -d $APP_DIR ]]; then
-        rm -rf "$APP_DIR.old"
-        mv "$APP_DIR" "$APP_DIR.old"
-    fi
+    for f in "${APP_FILES[@]}"; do install -o root -g root -m 644 "$SRC_DIR/$f" "$new/$f"; done
+    [[ -d $APP_DIR ]] && mv "$APP_DIR" "$old"
     mv "$new" "$APP_DIR"
-    rm -rf "$APP_DIR.old"
-    ok "kun appfilene kopiert, eid av root og skrivebeskyttet (644/755)"
-    if [[ -d $SRC_DIR/.git ]] && command -v git >/dev/null; then
-        ok "versjon $(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || echo ukjent)"
-    fi
+    rm -rf "$old"
+    ok "${#APP_FILES[@]} appfiler, root-eid og skrivebeskyttet"
+    if [[ -d $SRC_DIR/.git ]] && command -v git >/dev/null; then ok "versjon $(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || echo ?)"; fi
+    return 0
+}
+
+fpm_reload() { # graceful – andre pooler avbrytes ikke
+    local svc="php$1-fpm"
+    if systemctl is-active --quiet "$svc"; then systemctl reload "$svc"; else systemctl enable --quiet --now "$svc"; fi
 }
 
 setup_php_fpm() {
-    step "PHP-FPM-pool"
-    local pool=/etc/php/$PHPV/fpm/pool.d/unifispec.conf
+    step "PHP-FPM-pool (PHP $PHPV)"
+    local pool=/etc/php/$PHPV/fpm/pool.d/unifispec.conf f v backup="" i
+    # Ved bytte av PHP-versjon: fjern vår pool fra gammel versjon
+    for f in /etc/php/*/fpm/pool.d/unifispec.conf; do
+        [[ -f $f && $f != "$pool" ]] && has_marker "$f" || continue
+        v=${f#/etc/php/}; v=${v%%/*}
+        rm -f "$f"; fpm_reload "$v" || true; ok "fjernet gammel pool for PHP $v"
+    done
+    [[ -f $pool ]] && { backup=$(mktemp); cp -a "$pool" "$backup"; }
     install -o root -g root -m 644 "$SRC_DIR/deploy/php-fpm-unifispec.conf" "$pool"
-    "php-fpm$PHPV" -t >/dev/null 2>&1 || { "php-fpm$PHPV" -t; die "PHP-FPM-konfig feiler"; }
-    systemctl enable --quiet "php$PHPV-fpm"
-    systemctl restart "php$PHPV-fpm"
-    for _ in {1..20}; do [[ -S /run/php/unifispec.sock ]] && break; sleep 0.25; done
-    [[ -S /run/php/unifispec.sock ]] || die "socket /run/php/unifispec.sock ble ikke opprettet"
+    if ! "php-fpm$PHPV" -t >/dev/null 2>&1; then
+        "php-fpm$PHPV" -t 2>&1 | sed 's/^/    /' || true
+        if [[ -n $backup ]]; then mv "$backup" "$pool"; else rm -f "$pool"; fi
+        die "PHP-FPM-testen feilet med den nye poolen – fjernet igjen, ingenting er lastet"
+    fi
+    [[ -n $backup ]] && rm -f "$backup"
+    fpm_reload "$PHPV"
+    for i in {1..40}; do [[ -S $FPM_SOCK ]] && break; sleep 0.25; done
+    [[ -S $FPM_SOCK ]] || die "$FPM_SOCK ble ikke opprettet – se: journalctl -u php$PHPV-fpm"
     install -o root -g root -m 644 "$SRC_DIR/deploy/logrotate-unifispec" "$LOGROTATE"
-    ok "$pool (bruker $APP_USER, open_basedir, farlige funksjoner av)"
+    ok "pool lastet med graceful reload"
 }
 
-render_nginx() { # render_nginx full|bootstrap  → stdout
-    local mode=$1 tpl listen site admin=""
-    tpl=$(<"$SRC_DIR/deploy/nginx-unifispec.conf")
-    if [[ $mode == bootstrap ]]; then
-        tpl=$(sed '/^# BEGIN HTTPS/,/^# END HTTPS/d' <<<"$tpl")
-    else
-        if version_ge "$(nginx_version)" 1.25.1; then
-            listen=$'    listen 443 ssl;\n    listen [::]:443 ssl;\n    http2 on;'
+# ---------- nginx-konfig ----------
+listen_lines() { # listen_lines PORT [ssl]
+    local port=$1 ssl=${2-}
+    echo "    listen $port${ssl:+ ssl};"
+    [[ $HAVE_IPV6 == yes ]] && echo "    listen [::]:$port${ssl:+ ssl};"
+    return 0
+}
+allow_lines() { local x; while read -r x; do echo "$2allow $x;"; done < <(csv_items "$1"); echo "$2deny  all;"; }
+
+app_server_body() {
+    local https_param="" x
+    [[ $TLS == none && $PROXY != none ]] && https_param="        fastcgi_param HTTPS \$unifispec_https if_not_empty;"
+    if [[ $PROXY != none ]]; then
+        echo "    # Ekte klient-IP fra proxyen"
+        while read -r x; do echo "    set_real_ip_from $x;"; done < <(csv_items "$PROXY_CIDRS")
+        if [[ $PROXY == cloudflare ]]; then
+            echo "    real_ip_header CF-Connecting-IP;"
         else
-            listen=$'    listen 443 ssl http2;\n    listen [::]:443 ssl http2;'
+            echo "    real_ip_header X-Forwarded-For;"
+            echo "    real_ip_recursive on;"
         fi
-        if [[ -n $SITE_ALLOW ]]; then site=$(allow_lines "$SITE_ALLOW" "    "); else site="    # (åpent)"; fi
-        [[ -n $ADMIN_ALLOW ]] && admin+=$(allow_lines "$ADMIN_ALLOW" "        ")$'\n'
-        if [[ $BASIC_AUTH == yes ]]; then
-            admin+=$'        auth_basic "UniFi Spec admin";\n'"        auth_basic_user_file $HTPASSWD;"
+        if [[ $ORIGIN_LOCK == yes ]]; then
+            echo "    # Origin-lås: kun trafikk som kommer via proxyen (og localhost)"
+            echo "    if (\$unifispec_from_proxy = 0) { return 444; }"
         fi
-        if [[ -z $admin && -n $SITE_ALLOW ]]; then admin="        # (arver IP-begrensningen for hele nettstedet)"
-        elif [[ -z $admin ]]; then admin="        # (ingen ekstra beskyttelse – kun appens egen innlogging)"; fi
-        tpl=${tpl//__LISTEN_SSL__/$listen}
-        tpl=${tpl//__SSL_CERT__/$SSL_CERT}
-        tpl=${tpl//__SSL_KEY__/$SSL_KEY}
-        tpl=${tpl//__SITE_ACCESS__/$site}
-        tpl=${tpl//__ADMIN_ACCESS__/${admin%$'\n'}}
+        echo
     fi
-    printf '%s\n' "${tpl//__DOMAIN__/$DOMAIN}"
+    echo "    root $APP_DIR;"
+    echo "    server_tokens off;"
+    echo "    client_max_body_size 64k;"
+    echo
+    [[ $TLS != none ]] && echo '    add_header Strict-Transport-Security "max-age=31536000" always;'
+    echo '    add_header X-Content-Type-Options "nosniff" always;'
+    echo '    add_header X-Frame-Options "DENY" always;'
+    echo '    add_header Referrer-Policy "same-origin" always;'
+    echo
+    echo "    # Logg uten query-string (kundenavn og svar havner ikke i loggen)"
+    echo "    access_log /var/log/nginx/unifispec.access.log unifispec_noquery;"
+    echo "    error_log  /var/log/nginx/unifispec.error.log;"
+    echo
+    echo "    # Tilgang til hele nettstedet"
+    if [[ -n $SITE_ALLOW ]]; then allow_lines "$SITE_ALLOW" "    "; else echo "    # (åpent)"; fi
+    echo
+    echo "    # Kun disse filene er tilgjengelige – alt annet gir 404"
+    echo "    location = / {"
+    echo "        rewrite ^ /index.php last;"
+    echo "    }"
+    echo
+    echo "    location = /index.php {"
+    echo "        include snippets/fastcgi-php.conf;"
+    [[ -n $https_param ]] && echo "$https_param"
+    echo "        fastcgi_pass unix:$FPM_SOCK;"
+    echo "    }"
+    echo
+    echo "    location = /admin.php {"
+    if [[ -n $ADMIN_ALLOW ]]; then allow_lines "$ADMIN_ALLOW" "        "
+    elif [[ -n $SITE_ALLOW ]]; then echo "        # (arver IP-begrensningen for nettstedet)"; fi
+    if [[ $BASIC_AUTH == yes ]]; then
+        echo "        auth_basic \"UniFi Spec admin\";"
+        echo "        auth_basic_user_file $HTPASSWD;"
+    fi
+    echo
+    echo "        limit_req zone=unifispec_admin burst=60 nodelay;"
+    echo "        limit_req zone=unifispec_post  burst=10 nodelay;"
+    echo "        limit_req_status 429;"
+    echo
+    echo "        include snippets/fastcgi-php.conf;"
+    [[ -n $https_param ]] && echo "$https_param"
+    echo "        fastcgi_pass unix:$FPM_SOCK;"
+    echo "    }"
+    echo
+    echo "    location = /style.css { expires 1h; }"
+    echo "    location = /app.js    { expires 1h; }"
+    echo
+    echo "    location / {"
+    echo "        return 404;"
+    echo "    }"
+}
+
+render_nginx() { # render_nginx full|bootstrap
+    local mode=$1 x
+    cat <<EOF
+# $MARKER
+# Ikke rediger – filen skrives på nytt ved neste kjøring. Endre med: sudo ./install.sh --reconfigure
+# Domene: $DOMAIN · SSL: $TLS · Proxy: $PROXY
+
+map \$request_method \$unifispec_post_key {
+    POST    \$binary_remote_addr;
+    default "";
+}
+limit_req_zone \$unifispec_post_key  zone=unifispec_post:10m  rate=20r/m;
+limit_req_zone \$binary_remote_addr zone=unifispec_admin:10m rate=120r/m;
+
+log_format unifispec_noquery '\$remote_addr - \$remote_user [\$time_local] '
+                             '"\$request_method \$uri \$server_protocol" \$status \$body_bytes_sent '
+                             '"\$http_user_agent"';
+EOF
+    if [[ $PROXY != none ]]; then
+        echo
+        echo "# Kommer forespørselen fra proxyen? (brukes til origin-lås)"
+        echo "geo \$realip_remote_addr \$unifispec_from_proxy {"
+        echo "    default 0;"
+        echo "    127.0.0.1 1;"
+        echo "    ::1 1;"
+        while read -r x; do echo "    $x 1;"; done < <(csv_items "$PROXY_CIDRS")
+        echo "}"
+        if [[ $TLS == none ]]; then
+            echo
+            echo "# Proxyen terminerer SSL – fortell PHP om den opprinnelige forespørselen var HTTPS"
+            echo "map \$http_x_forwarded_proto \$unifispec_https {"
+            echo "    default \"\";"
+            echo "    https   on;"
+            echo "}"
+        fi
+    fi
+    echo
+
+    if [[ $TLS == none ]]; then
+        echo "server {"
+        listen_lines 80
+        echo "    server_name $DOMAIN;"
+        echo
+        app_server_body
+        echo "}"
+        return 0
+    fi
+
+    echo "server {"
+    listen_lines 80
+    echo "    server_name $DOMAIN;"
+    echo "    server_tokens off;"
+    echo
+    echo "    location ^~ /.well-known/acme-challenge/ {"
+    echo "        root $ACME_DIR;"
+    echo "        default_type text/plain;"
+    echo "    }"
+    echo "    location / {"
+    echo "        return 301 https://\$host\$request_uri;"
+    echo "    }"
+    echo "}"
+    [[ $mode == bootstrap ]] && return 0
+
+    echo
+    echo "server {"
+    listen_lines 443 ssl
+    version_ge "$(nginx_version)" 1.25.1 && echo "    http2 on;"
+    echo "    server_name $DOMAIN;"
+    echo
+    echo "    ssl_certificate     $SSL_CERT;"
+    echo "    ssl_certificate_key $SSL_KEY;"
+    echo "    ssl_protocols TLSv1.2 TLSv1.3;"
+    echo "    ssl_prefer_server_ciphers off;"
+    echo "    ssl_session_cache shared:unifispec_ssl:10m;"
+    echo "    ssl_session_tickets off;"
+    echo
+    app_server_body
+    echo "}"
 }
 
 write_nginx() { # write_nginx full|bootstrap
-    local mode=$1 backup=""
-    install -d -m 755 "$(dirname "$NGINX_SITE")" "$(dirname "$NGINX_LINK")"
+    local mode=$1 backup="" had_link=no tmp
     [[ -f $NGINX_SITE ]] && { backup=$(mktemp); cp -a "$NGINX_SITE" "$backup"; }
-    render_nginx "$mode" >"$NGINX_SITE"
-    chmod 644 "$NGINX_SITE"
+    [[ -L $NGINX_LINK ]] && had_link=yes
+    tmp=$(mktemp /etc/nginx/sites-available/.unifispec.XXXXXX)
+    render_nginx "$mode" >"$tmp"; chmod 644 "$tmp"; mv "$tmp" "$NGINX_SITE"
     ln -sfn "$NGINX_SITE" "$NGINX_LINK"
     if ! nginx -t >/dev/null 2>&1; then
-        nginx -t || true
-        if [[ -n $backup ]]; then cp -a "$backup" "$NGINX_SITE"; else rm -f "$NGINX_SITE" "$NGINX_LINK"; fi
-        die "nginx-konfig feilet – forrige versjon er lagt tilbake"
+        nginx -t 2>&1 | sed 's/^/    /' || true
+        if [[ -n $backup ]]; then mv "$backup" "$NGINX_SITE"; else rm -f "$NGINX_SITE"; fi
+        [[ $had_link == no ]] && rm -f "$NGINX_LINK"
+        die "nginx -t feilet med ny konfig – forrige tilstand er lagt tilbake, nginx er ikke lastet på nytt"
     fi
     [[ -n $backup ]] && rm -f "$backup"
-    systemctl enable --quiet nginx
-    systemctl reload nginx 2>/dev/null || systemctl restart nginx
+    if systemctl is-active --quiet nginx; then systemctl reload nginx; else systemctl enable --quiet --now nginx; fi
+    return 0
 }
 
 setup_tls() {
-    step "TLS-sertifikat"
-    if [[ -n $CERT ]]; then
-        SSL_CERT=$CERT; SSL_KEY=$KEY
-        ok "bruker eget sertifikat $CERT"
-        return
-    fi
+    step "SSL"
+    case $TLS in
+        none)
+            ok "ingen sertifikat på serveren – $([[ $PROXY == none ]] && echo "ren HTTP (--insecure-http)" || echo "proxyen terminerer SSL")"; return 0 ;;
+        custom)
+            SSL_CERT=$CERT SSL_KEY=$KEY; ok "eget sertifikat $CERT"; return 0 ;;
+    esac
     SSL_CERT=/etc/letsencrypt/live/$DOMAIN/fullchain.pem
     SSL_KEY=/etc/letsencrypt/live/$DOMAIN/privkey.pem
-    if [[ -f $SSL_CERT ]]; then
-        ok "Let's Encrypt-sertifikat finnes for $DOMAIN (fornyes automatisk)"
-        return
-    fi
+    if [[ -f $SSL_CERT ]]; then ok "Let's Encrypt-sertifikat finnes for $DOMAIN"; return 0; fi
     write_nginx bootstrap
-    local mail=(--register-unsafely-without-email)
-    [[ -n $EMAIL ]] && mail=(--email "$EMAIL")
-    echo "  Henter sertifikat for $DOMAIN (DNS må peke hit og port 80 må være åpen)…"
-    certbot certonly --webroot -w "$ACME_DIR" -d "$DOMAIN" "${mail[@]}" \
-        --agree-tos --non-interactive --deploy-hook "systemctl reload nginx" \
-        || die "certbot feilet. Sjekk DNS for $DOMAIN og at port 80 er åpen inn, og kjør skriptet igjen. (Alternativ: --cert/--key)"
-    ok "sertifikat hentet, automatisk fornying via certbot.timer"
+    local mail=(--register-unsafely-without-email); [[ -n $EMAIL ]] && mail=(--email "$EMAIL")
+    info "henter sertifikat for $DOMAIN (DNS må peke hit og port 80 være åpen inn)…"
+    if ! certbot certonly --webroot -w "$ACME_DIR" -d "$DOMAIN" --cert-name "$DOMAIN" "${mail[@]}" \
+            --agree-tos --non-interactive --keep-until-expiring --deploy-hook "systemctl reload nginx"; then
+        if [[ $INSTALLED == no ]]; then rm -f "$NGINX_LINK" "$NGINX_SITE"; nginx -t >/dev/null 2>&1 && systemctl reload nginx || true; fi
+        die "certbot feilet. Sjekk DNS for $DOMAIN og at port 80 er åpen inn. (Alternativ: --tls custom)"
+    fi
+    [[ -f $SSL_CERT ]] || die "certbot fullførte, men $SSL_CERT finnes ikke"
+    ok "sertifikat hentet (fornyes automatisk av certbot)"
 }
 
 setup_basic_auth() {
-    [[ $BASIC_AUTH == yes ]] || { rm -f "$HTPASSWD"; return; }
+    if [[ $BASIC_AUTH == no ]]; then rm -f "$HTPASSWD"; return 0; fi
     step "Basic auth for admin"
     if [[ -s $HTPASSWD && $RESET_PASSWORDS == no ]] && grep -q "^$BASIC_USER:" "$HTPASSWD"; then
-        ok "beholder eksisterende passord for '$BASIC_USER' ($HTPASSWD)"
-        return
+        ok "beholder eksisterende passord for '$BASIC_USER'"; return 0
     fi
     ask_secret "Basic auth-passord for '$BASIC_USER'"
-    local hash; hash=$(openssl passwd -6 -stdin <<<"$SECRET")
-    umask 027
-    printf '%s:%s\n' "$BASIC_USER" "$hash" >"$HTPASSWD"
-    umask 022
-    chown root:www-data "$HTPASSWD"; chmod 640 "$HTPASSWD"
-    ok "$HTPASSWD (root:www-data 640)"
+    local hash tmp
+    hash=$(openssl passwd -6 -stdin <<<"$SECRET")
+    tmp=$(mktemp /etc/nginx/.unifispec.htpasswd.XXXXXX)
+    printf '%s:%s\n' "$BASIC_USER" "$hash" >"$tmp"
+    chown root:www-data "$tmp"; chmod 640 "$tmp"; mv "$tmp" "$HTPASSWD"
+    ok "$HTPASSWD (SHA-512, root:www-data 640)"
 }
 
 setup_admin_password() {
+    step "Admin-passord i appen"
     local has=0
     if [[ -f $DB ]]; then
-        has=$(php -r '$d = new PDO("sqlite:" . $argv[1]); $s = $d->prepare("SELECT COUNT(*) FROM settings WHERE k = ?"); $s->execute([$argv[2]]); echo (int)$s->fetchColumn();' "$DB" admin_hash 2>/dev/null || echo 0)
+        has=$("/usr/bin/php$PHPV" -r '$d = new PDO("sqlite:" . $argv[1]); $s = $d->prepare("SELECT COUNT(*) FROM settings WHERE k = ?"); $s->execute([$argv[2]]); echo (int)$s->fetchColumn();' "$DB" admin_hash 2>/dev/null || echo 0)
     fi
-    if [[ $has == 1 && $RESET_PASSWORDS == no ]]; then
-        step "Admin-passord i appen"; ok "allerede satt (bytt i admin eller med --reset-passwords)"; return
-    fi
-    step "Admin-passord i appen"
+    if [[ $has == 1 && $RESET_PASSWORDS == no ]]; then ok "allerede satt (endre i admin eller med --reset-passwords)"; return 0; fi
     ask_secret "Admin-passord (innlogging i admin.php)"
-    printf '%s\n%s\n' "$SECRET" "$SECRET" | runuser -u "$APP_USER" -- php "$APP_DIR/bin/set-password.php" >/dev/null
-    chmod 640 "$DB" 2>/dev/null || true
-    ok "satt – database $DB"
+    printf '%s\n%s\n' "$SECRET" "$SECRET" | runuser -u "$APP_USER" -- "/usr/bin/php$PHPV" "$APP_DIR/bin/set-password.php" >/dev/null
+    chmod 640 "$DB"
+    ok "satt"
 }
 
 verify() {
     step "Kontroll"
-    local base="https://$DOMAIN" res=(--resolve "$DOMAIN:443:127.0.0.1") code f bad=0
-    local k=(); [[ -n $CERT ]] && k=(-k)
-    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/nginx-unifispec.conf; do
-        code=$(curl -s "${k[@]}" "${res[@]}" -o /dev/null -w '%{http_code}' "$base/$f" || echo 000)
-        if [[ $code == 200 ]]; then warn "/$f gir 200 – skal ikke være tilgjengelig!"; bad=1; fi
+    local scheme=https port=443 code f bad=0
+    local -a k=()
+    [[ $TLS == none ]] && { scheme=http; port=80; }
+    [[ $TLS == custom ]] && k=(-k)
+    local base="$scheme://$DOMAIN"
+    _get() { curl -s "${k[@]}" --resolve "$DOMAIN:$port:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$base/$1" 2>/dev/null || true; }
+    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-unifispec.conf; do
+        code=$(_get "$f"); if [[ $code == 200 ]]; then warn "/$f svarer 200 – skal ikke være tilgjengelig!"; bad=1; fi
     done
-    (( bad == 0 )) && ok "interne filer er ikke tilgjengelige (404/403)"
-    code=$(curl -s "${k[@]}" "${res[@]}" -o /dev/null -w '%{http_code}' "$base/index.php" || echo 000)
+    (( bad == 0 )) && ok "interne filer er ikke tilgjengelige"
+    code=$(_get index.php)
     case $code in
-        200) ok "salgssiden svarer (200)";;
-        403) ok "salgssiden svarer 403 fra localhost (forventet med --site-allow)";;
-        *)   warn "salgssiden svarte $code fra localhost";;
+        200) ok "salgssiden svarer (200)" ;;
+        403) ok "salgssiden: 403 fra localhost (forventet med IP-begrensning)" ;;
+        *)   warn "salgssiden svarte '${code:-ingen svar}' fra localhost" ;;
     esac
-    code=$(curl -s "${k[@]}" "${res[@]}" -o /dev/null -w '%{http_code}' "$base/admin.php" || echo 000)
+    code=$(_get admin.php)
     case $code in
-        401|403) ok "admin er beskyttet av nginx ($code uten innlogging)";;
-        200)     [[ $ADMIN_OPEN == yes ]] && warn "admin er åpent (valgt med --admin-open)" || warn "admin svarte 200 uten nginx-innlogging";;
-        *)       warn "admin svarte $code";;
+        401|403) ok "admin krever innlogging i nginx ($code)" ;;
+        200)     if [[ $ADMIN_OPEN == yes ]]; then ok "admin svarer (kun appens innlogging)"; else warn "admin svarte 200 uten nginx-innlogging"; fi ;;
+        *)       warn "admin svarte '${code:-ingen svar}'" ;;
     esac
     if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-        ufw status | grep -qE '(80|443|Nginx)' || warn "ufw er aktiv uten regel for web. Kjør: sudo ufw allow 'Nginx Full'"
+        ufw status | grep -qE "(^| )($port|Nginx)" || warn "ufw er aktiv uten åpning for port $port – f.eks.: sudo ufw allow 'Nginx Full'"
     fi
+    return 0
 }
 
 summary() {
     step "Ferdig"
-    echo "  Salgsside : https://$DOMAIN/"
-    echo "  Admin     : https://$DOMAIN/admin.php"
-    [[ $BASIC_AUTH == yes ]] && echo "              → først nginx basic auth (bruker '$BASIC_USER'), deretter appens admin-passord"
-    [[ -n $ADMIN_ALLOW ]] && echo "              → kun fra: $ADMIN_ALLOW"
-    [[ -n $SITE_ALLOW ]]  && echo "  Hele siden kun fra: $SITE_ALLOW"
-    echo "  Database  : $DB"
-    echo "  Valg      : $CONF_FILE  (endre med --reconfigure)"
-    echo "  Oppdater  : cd $SRC_DIR && git pull && sudo ./install.sh"
-    if (( ${#GENERATED[@]} )); then
-        echo
-        echo "  ${c_warn}Genererte passord – lagre dem i passordhvelvet nå, de vises ikke igjen:${c_0}"
-        printf '    %s\n' "${GENERATED[@]}"
+    local scheme=https g w
+    [[ $TLS == none && $PROXY == none ]] && scheme=http
+    info "Salgsside : $scheme://$DOMAIN/"
+    info "Admin     : $scheme://$DOMAIN/admin.php"
+    [[ $BASIC_AUTH == yes ]] && info "            først basic auth ('$BASIC_USER'), deretter appens admin-passord"
+    if [[ $PROXY == cloudflare ]]; then
+        info "Cloudflare: DNS-oppføringen må være «proxied» (oransje sky)."
+        [[ $TLS != none ]] && info "            SSL/TLS-modus i Cloudflare: Full (strict)."
+        info "            Kjør skriptet av og til for å oppdatere Cloudflare sine IP-nett."
     fi
+    info "Valg      : $CONF_FILE (endre med --reconfigure)"
+    info "Oppdater  : cd $SRC_DIR && git pull && sudo ./install.sh"
+    if (( ${#GENERATED[@]} )); then
+        echo; echo "  ${Y}Genererte passord – vises ikke igjen:${N}"
+        for g in "${GENERATED[@]}"; do info "$g"; done
+    fi
+    if (( ${#WARNINGS[@]} )); then
+        echo; echo "  ${Y}Advarsler underveis:${N}"
+        for w in "${WARNINGS[@]}"; do info "! $w"; done
+    fi
+    return 0
 }
 
+# ============================================================
+#  3. AVINSTALLERING
+# ============================================================
 uninstall() {
-    [[ $EUID -eq 0 ]] || die "må kjøres som root"
     step "Avinstallerer UniFi Spec"
-    rm -f "$NGINX_LINK" "$NGINX_SITE" "$HTPASSWD" "$LOGROTATE"
-    nginx -t >/dev/null 2>&1 && systemctl reload nginx || warn "sjekk nginx -t"
-    rm -f /etc/php/*/fpm/pool.d/unifispec.conf
-    for s in /lib/systemd/system/php*-fpm.service; do
-        [[ -e $s ]] && systemctl restart "$(basename "$s" .service)" || true
+    [[ -f $CONF_FILE ]] || die "ingen UniFi Spec-installasjon er registrert ($CONF_FILE mangler)"
+    load_conf
+    info "Fjerner nginx-site, PHP-FPM-pool, kode og logrotate$([[ $PURGE == yes ]] && echo ", database, logger og systembruker")."
+    info "Pakker (php-fpm, certbot …) og andre nettsteder røres ikke."
+    confirm "Fortsette?" || die "avbrutt"
+    local f v
+    if has_marker "$NGINX_SITE"; then
+        rm -f "$NGINX_LINK" "$NGINX_SITE" "$HTPASSWD"
+        if nginx -t >/dev/null 2>&1; then systemctl reload nginx; else warn "nginx -t feiler etter fjerning – sjekk manuelt"; fi
+        ok "nginx-site fjernet"
+    fi
+    for f in /etc/php/*/fpm/pool.d/unifispec.conf; do
+        has_marker "$f" || continue
+        v=${f#/etc/php/}; v=${v%%/*}
+        rm -f "$f"; fpm_reload "$v" || true
+        ok "PHP $v-pool fjernet (graceful reload)"
     done
+    if has_marker "$LOGROTATE"; then rm -f "$LOGROTATE"; fi
     rm -rf "$APP_DIR" "$CONF_DIR"
-    ok "nginx-site, PHP-FPM-pool og kode fjernet"
+    ok "kode og lagrede valg fjernet"
     if [[ $PURGE == yes ]]; then
         rm -rf "$DATA_DIR" "$LOG_DIR"
         userdel "$APP_USER" 2>/dev/null || true
         ok "database, logger og systembruker slettet"
     else
-        ok "databasen er beholdt i $DATA_DIR (bruk --purge for å slette)"
+        ok "database beholdt i $DATA_DIR (slett med --uninstall --purge)"
     fi
-    echo "  Let's Encrypt-sertifikat er beholdt. Fjern med: sudo certbot delete --cert-name <domene>"
+    [[ $TLS == letsencrypt ]] && info "Let's Encrypt-sertifikatet er beholdt. Fjern med: sudo certbot delete --cert-name $DOMAIN"
+    return 0
 }
 
+# ============================================================
 main() {
     parse_args "$@"
+    [[ $EUID -eq 0 ]] || die "må kjøres som root (sudo $0)"
     if [[ $UNINSTALL == yes ]]; then uninstall; exit 0; fi
-    step "Kontrollerer system"
-    preflight
+
+    # 1. Kontroller – endrer ingenting
+    load_conf
+    check_system
     configure
     validate
+    check_nginx
+    check_ports
+    check_php
+    check_paths
+    check_tools
+    resolve_proxy_ips
+    show_plan
+
+    if [[ $CHECK_ONLY == yes ]]; then
+        step "Kun kontroll (--check)"; ok "alle kontroller bestått – ingenting er endret"; exit 0
+    fi
+    echo
+    confirm "Utføre planen?" || die "avbrutt – ingenting er endret"
+    save_conf   # registrer installasjonen før første endring, så en ny kjøring kan fullføre etter en feil
+
+    # 2. Endringer
     install_packages
+    verify_php_modules
     create_user_dirs
     deploy_code
     setup_php_fpm
     setup_tls
     setup_basic_auth
+    step "nginx"
     write_nginx full
-    ok "nginx-konfig skrevet og lastet ($NGINX_SITE)"
+    ok "$NGINX_SITE skrevet, testet og lastet (graceful reload)"
     setup_admin_password
     save_conf
     verify

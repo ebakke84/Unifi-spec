@@ -9,9 +9,9 @@ Produkter, spørsmål (kriterier) og regler vedlikeholdes i et passordbeskyttet 
 - Beskyttet mot CSRF på alle skjema. Session-cookie er satt med `HttpOnly`, `Secure` og `SameSite=Strict`.
 - Innlogging sperres etter 5 feilede forsøk per IP per 15 minutter. Admin logges ut etter 2 timer uten aktivitet.
 - Admin-passordet settes fra kommandolinjen. Ingen kan derfor «ta» admin-panelet før du har satt det opp.
-- `install.sh` setter opp alt med ett skript: nginx, PHP-FPM, TLS, rettigheter og passord. Admin er låst som standard.
+- `install.sh` setter opp alt med ett skript: nginx, PHP-FPM, SSL eller Cloudflare/proxy, rettigheter og passord. Admin er låst som standard. Skriptet sjekker konflikter først, så det kan kjøres trygt på en server med andre nettsteder.
 
-**Kom i gang:** `git clone … && cd Unifi-spec && sudo ./install.sh`. Se [Installasjon](#installasjon).
+**Kom i gang:** `git clone … && cd Unifi-spec && sudo ./install.sh --check && sudo ./install.sh`. Se [Installasjon](#installasjon).
 
 ---
 
@@ -25,8 +25,8 @@ Produkter, spørsmål (kriterier) og regler vedlikeholdes i et passordbeskyttet 
 | `lib.php` | Database, beregning, sikkerhet, eksempeldata og layout |
 | `config.php` | Stien til databasen (standard: `/var/lib/unifispec/unifispec.sqlite`) |
 | `app.js`, `style.css` | Frontend |
-| `bin/set-password.php` | CLI-skript som setter eller endrer appens admin-passord |
-| `deploy/` | Maler for nginx, PHP-FPM-pool og logrotate (brukes av `install.sh`) |
+| `bin/set-password.php` | CLI-skript som setter appens admin-passord |
+| `deploy/` | Maler for PHP-FPM-pool og logrotate. nginx-konfigen genereres av `install.sh`. |
 
 ---
 
@@ -34,18 +34,16 @@ Produkter, spørsmål (kriterier) og regler vedlikeholdes i et passordbeskyttet 
 
 - **Ubuntu 26.04** (fungerer også på 24.04 og Debian 12/13)
 - **nginx installert fra apt** (`sudo apt install nginx`)
-- Et **DNS-navn** som peker på serveren, med **port 80 og 443 åpne inn**. Port 80 trengs til Let's Encrypt. Har du eget sertifikat, trengs bare 443.
+- Et **DNS-navn** for siden
 
-Skriptet installerer resten selv med apt:
+Skriptet installerer selv det som mangler, med `apt --no-upgrade`. Pakker som allerede er installert, oppgraderes aldri.
 
-| Pakke | Hvorfor |
-|---|---|
-| `php-fpm` (PHP 8.1+) | Kjører PHP-koden |
-| `php-sqlite3` | PDO SQLite-driver (database) |
-| `certbot` | TLS-sertifikat fra Let's Encrypt (hoppes over med `--cert/--key`) |
-| `sqlite3`, `openssl`, `curl` | Sikkerhetskopi, passord-hashing og kontroll etter installasjon |
-
-Det trengs ingen Composer, npm eller ekstern database.
+| Pakke | Hvorfor | Når |
+|---|---|---|
+| `php-fpm` (PHP 8.1+) | Kjører PHP-koden | Bare hvis ingen PHP-FPM ≥ 8.1 finnes. Ellers brukes eksisterende versjon. |
+| `php<versjon>-sqlite3` | PDO SQLite-driver | Hvis den mangler for valgt PHP-versjon |
+| `certbot` | Let's Encrypt | Bare med `--tls letsencrypt`, og bare hvis certbot ikke finnes fra før (apt eller snap) |
+| `sqlite3`, `curl` | Sikkerhetskopi og kontroll | Hvis de mangler |
 
 ---
 
@@ -55,70 +53,128 @@ Det trengs ingen Composer, npm eller ekstern database.
 sudo apt install git
 git clone https://github.com/ebakke84/Unifi-spec.git ~/unifi-spec
 cd ~/unifi-spec
+sudo ./install.sh --check     # anbefalt først: kontroller + plan, endrer ingenting
 sudo ./install.sh
 ```
 
 Skriptet spør om:
 
-1. **Domene**, f.eks. `spec.firma.no`.
-2. **E-post til Let's Encrypt.** Den er valgfri og brukes til varsler om sertifikater som snart utløper.
-3. **Om hele nettstedet skal begrenses til IP-nett.** Tomt svar betyr at salgssiden er åpen.
-4. **Om admin skal begrenses til IP-nett**, f.eks. kontornett eller VPN.
-5. **Basic auth foran admin.** Dette er standard. Brukernavn og passord settes i nginx.
-6. **Admin-passord i selve appen.**
+1. **Domene**
+2. **Skal serveren ha eget SSL-sertifikat?**
+   - **Ja:** velg Let's Encrypt eller eget sertifikat (f.eks. Cloudflare Origin Certificate eller wildcard).
+   - **Nei:** serveren svarer bare på port 80, og en proxy som Cloudflare tar seg av SSL.
+3. **Står det en proxy foran?** Svar `none`, `cloudflare` eller `other`.
+4. **IP-begrensning** for hele siden og/eller admin
+5. **Basic auth foran admin** (standard ja) og brukernavn
 
-Tomt svar på et passordspørsmål betyr at skriptet genererer et sterkt passord og viser det én gang.
+Deretter vises en **plan** over hva som blir gjort. Ingenting endres før du svarer ja. Passord kan du skrive inn selv, eller la være tomme for å få dem generert. Genererte passord vises én gang.
 
-Alt kan også gis som flagg, f.eks. for automatisering:
+### SSL og proxy – velg ett oppsett
 
-```bash
-sudo ./install.sh --domain spec.firma.no --email drift@firma.no \
-                  --admin-allow "10.0.0.0/8,192.168.10.0/24"
-```
+| Oppsett | Kommando | Merknad |
+|---|---|---|
+| **Direkte på nett, Let's Encrypt** | `--tls letsencrypt` | Standard. Port 80 og 443 må være åpne inn. |
+| **Eget sertifikat** | `--tls custom --cert /etc/ssl/... --key /etc/ssl/...` | Sertifikat og nøkkel sjekkes: gyldig PEM, at de hører sammen, ikke utløpt og domenet. |
+| **Cloudflare, Full (strict)** ⭐ | `--proxy cloudflare --tls custom --cert … --key …` | **Anbefalt bak Cloudflare.** Bruk et Cloudflare Origin Certificate, slik at trafikken er kryptert hele veien. |
+| **Cloudflare, Flexible** | `--proxy cloudflare --tls none` | Ingen SSL på serveren. Trafikken mellom Cloudflare og serveren er ukryptert, så skriptet advarer. |
+| **Annen proxy / load balancer** | `--proxy other --trusted-proxies "10.0.0.5"` | Ekte klient-IP hentes fra `X-Forwarded-For`. Kan kombineres med alle SSL-valg. |
+
+**Bak proxy gjør skriptet i tillegg dette:**
+- **Ekte klient-IP:** henter klientens IP fra `CF-Connecting-IP` eller `X-Forwarded-For`, men bare fra proxyens IP-nett. Uten dette ville IP-begrensning, rate limiting og innloggingssperre bare sett proxyens IP.
+- **Origin-lås (standard):** trafikk som ikke kommer fra proxyen, avvises (`444`). Ingen kan dermed gå rundt Cloudflare ved å bruke serverens IP direkte. Slå av med `--no-origin-lock`.
+- **Cloudflare-IP-nett:** hentes fra cloudflare.com ved hver kjøring, med en innebygd liste som reserve. Kjør skriptet av og til for å holde listen oppdatert.
+- **HTTPS bak proxyen:** med `--tls none` får PHP vite at forespørselen opprinnelig var HTTPS, ut fra `X-Forwarded-Proto` fra proxyen. Da blir session-cookien fortsatt `Secure`.
+
+Med `--tls none` uten proxy stopper skriptet, fordi passord da ville gått ukryptert. `--insecure-http` overstyrer dette, men bare for test.
+
+### Alle flagg
 
 | Flagg | Betydning |
 |---|---|
-| `--domain NAVN` | Domenet siden skal ligge på |
+| `--check` | Kjør alle kontroller og vis planen – **endrer ingenting** |
+| `-y`, `--yes` | Ikke spør om bekreftelse (påkrevd ved ikke-interaktiv kjøring) |
+| `--domain NAVN` | Domenet |
+| `--tls letsencrypt\|custom\|none` | SSL-valg (se over) |
+| `--cert FIL --key FIL` | Sertifikat/nøkkel for `--tls custom` |
 | `--email ADRESSE` | E-post til Let's Encrypt |
-| `--site-allow LISTE` | Begrens **hele** nettstedet til IP-nett (kommaseparert) |
+| `--proxy none\|cloudflare\|other` | Proxy foran serveren |
+| `--trusted-proxies LISTE` | IP-nett til proxyen ved `--proxy other` |
+| `--no-origin-lock` | Tillat også direkte trafikk utenom proxyen (frarådes) |
+| `--site-allow LISTE` | Begrens **hele** nettstedet til IP-nett (kommaseparert, IPv4/IPv6) |
 | `--admin-allow LISTE` | Begrens `admin.php` til IP-nett |
-| `--no-basic-auth` | Ikke bruk basic auth (krever `--admin-allow` eller `--site-allow`) |
+| `--no-basic-auth` | Ingen basic auth (krever IP-begrensning) |
 | `--basic-auth-user NAVN` | Brukernavn for basic auth (standard `admin`) |
-| `--cert FIL --key FIL` | Bruk eget sertifikat, f.eks. wildcard, i stedet for Let's Encrypt |
-| `--reconfigure` | Endre lagrede valg (domene, tilgang osv.) |
+| `--admin-open` | Admin uten nginx-beskyttelse (frarådes) |
+| `--insecure-http` | Tillat `--tls none` uten proxy (kun test) |
+| `--reconfigure` | Endre lagrede valg |
 | `--reset-passwords` | Sett nytt basic auth- og admin-passord |
-| `--uninstall [--purge]` | Fjern appen. Med `--purge` slettes også database, logger og systembruker |
+| `--uninstall [--purge]` | Fjern appen (`--purge`: også database, logger, systembruker) |
 
-Valgene lagres i `/etc/unifispec/install.conf` (root, 600).
+Eksempel på ikke-interaktiv kjøring bak Cloudflare:
+
+```bash
+sudo ./install.sh --yes --domain spec.firma.no --proxy cloudflare \
+     --tls custom --cert /etc/ssl/cf-origin.pem --key /etc/ssl/private/cf-origin.key \
+     --admin-allow "10.0.0.0/8"
+```
+
+Valgene lagres i `/etc/unifispec/install.conf` (root, 600) og brukes ved neste kjøring.
 
 ### Tilgang til admin – standard er låst
 
-Skriptet nekter å sette opp admin åpent mot internett. Minst én av disse må være på:
+Skriptet nekter å sette opp admin åpent mot internett. Minst ett av disse må være på:
 
 | Oppsett | Hvordan |
 |---|---|
-| **Basic auth** (standard) | nginx krever eget brukernavn og passord **før** forespørselen når PHP. Etterpå kommer appens egen innlogging, så det blir to passord. |
+| **Basic auth** (standard) | nginx krever brukernavn og passord **før** forespørselen når PHP. Etterpå kommer appens egen innlogging. |
 | **IP-begrensning** | `--admin-allow` slipper bare inn kontornett/VPN. Kan kombineres med basic auth. Da må begge krav oppfylles. |
-| **Hele siden intern** | `--site-allow` gjelder både salgssiden og admin. Dette er tryggest når bare egne selgere skal bruke siden. |
+| **Hele siden intern** | `--site-allow` gjelder både salgssiden og admin. |
 
-Hvis du virkelig vil ha admin uten noen nginx-beskyttelse, finnes `--admin-open`. Det frarådes.
+---
 
-### Hva skriptet gjør
+## Trygg på en server med andre nettsteder
 
-| Steg | Resultat |
+Skriptet er laget for å kunne kjøres på en server som allerede har andre nettsteder og PHP-apper. **Før noe endres** kjører det disse kontrollene, og stopper med en forklaring hvis noe ikke stemmer:
+
+| Kontroll | Stopper hvis … |
 |---|---|
-| Systembruker | `unifispec` uten innlogging og uten hjemmemappe. Appen kjører isolert fra andre nettsteder. |
-| Kode | Bare appfilene kopieres til `/var/www/unifispec`. De eies av `root` og er skrivebeskyttet (644/755), så appen kan ikke endre sin egen kode. `.git`, `deploy/`, README og skript kommer ikke med. |
-| Data | `/var/lib/unifispec` (750, `unifispec`) holder database og sessions utenfor webroot. Dette er den eneste mappen appen kan skrive til. |
-| PHP-FPM | Egen pool som kjører som `unifispec`, med `open_basedir` og uten `display_errors`, `allow_url_fopen`, filopplasting eller `exec`/`shell_exec` m.fl. |
-| TLS | Let's Encrypt via `certbot --webroot`, med automatisk fornying og reload av nginx. Alternativt eget sertifikat. |
-| nginx | HTTP sendes videre til HTTPS. Oppsettet bruker TLS 1.2/1.3 og HSTS. **Bare** `index.php`, `admin.php`, `style.css` og `app.js` kan nås, og alt annet gir 404. Admin har rate limiting og beskyttelse som valgt over. Access-loggen skrives **uten query-string**, så kundenavn og svar ikke havner i loggen. Skriptet kjører `nginx -t` før reload og legger tilbake forrige konfig hvis testen feiler. |
-| Basic auth | Passordet lagres som SHA-512-crypt i `/etc/nginx/unifispec.htpasswd` (root:www-data 640). |
-| Admin-passord | Settes med `bin/set-password.php` som `unifispec`, slik at databasen får riktig eier. |
-| Logrotate | PHP-feilloggen i `/var/log/unifispec` roteres ukentlig. |
-| Kontroll | Skriptet sjekker til slutt at interne filer (`lib.php`, `config.php`, `.git` osv.) **ikke** kan nås, og at admin svarer 401/403 uten innlogging. |
+| OS og verktøy | ikke Ubuntu/Debian, eller systemd/`ss`/`openssl` mangler |
+| nginx fra apt | nginx mangler, ikke er fra apt, eller mangler `sites-enabled` eller `snippets/fastcgi-php.conf` |
+| **Eksisterende nginx-oppsett** | `nginx -t` feiler allerede. Skriptet bygger ikke videre på et ødelagt oppsett. |
+| **Domenet** | et annet nettsted allerede har samme `server_name`. Sjekken dekker også oppsett på én linje og over flere linjer. |
+| **nginx-navn** | zone-, map-, geo- eller log_format-navnene skriptet bruker (`unifispec_*`), finnes i annen konfig |
+| **Porter** | et annet program enn nginx (f.eks. apache2) lytter på 80/443 |
+| **PHP** | eksisterende PHP-FPM-oppsett feiler `php-fpm -t`, eller all PHP-FPM er eldre enn 8.1 |
+| **PHP-FPM-pool** | poolnavnet `unifispec` eller socketen finnes i en annen pool |
+| **Filer og bruker** | `/var/www/unifispec`, `/var/lib/unifispec`, systembrukeren `unifispec` o.l. finnes uten å være laget av skriptet |
+| **Egne filer endret** | nginx-, pool- eller logrotate-filen mangler skriptets markør (er manuelt endret eller tilhører noe annet) |
+| SSL | eget sertifikat er ugyldig, utløpt eller ikke passer til nøkkelen |
+| Valg | ugyldig domene, IP-nett eller e-post; admin ville blitt åpent; ukryptert HTTP uten proxy |
 
-Bruker serveren `ufw`, må web være åpnet: `sudo ufw allow 'Nginx Full'`. Skriptet varsler hvis det mangler.
+**Det skriptet aldri gjør:**
+- endrer `nginx.conf`, `php.ini`, andre nettsteder, andre PHP-pooler eller default-siten
+- oppgraderer eksisterende pakker. Alle installasjoner bruker `apt --no-upgrade`.
+- restarter tjenester. nginx og PHP-FPM får bare *graceful reload*, så andre nettsteder får ikke brudd.
+- endrer brannmuren. Skriptet sier bare fra hvis ufw blokkerer.
+- rører andre Let's Encrypt-sertifikater. Det bruker `certbot --webroot --cert-name <domene>`.
+
+**Hvis noe feiler underveis:**
+- Ny nginx- eller PHP-FPM-konfig testes med `nginx -t` / `php-fpm -t` før reload. Feiler testen, legges forrige versjon tilbake, og ingenting lastes.
+- Installasjonen registreres før første endring. En ny kjøring av `sudo ./install.sh` fullfører den derfor etter at feilen er rettet.
+- Koden byttes ut i én operasjon (`mv`), så siden står aldri halvveis oppdatert.
+
+### Hva skriptet setter opp
+
+| Del | Resultat |
+|---|---|
+| Systembruker | `unifispec` uten innlogging. Appen kjører isolert fra andre nettsteder. |
+| Kode | `/var/www/unifispec`, kun appfilene, eid av root og skrivebeskyttet (644/755) |
+| Data | `/var/lib/unifispec` (750, `unifispec`): database og sessions, utenfor webroot |
+| PHP-FPM | Egen pool for `unifispec` med `open_basedir`. `display_errors`, `allow_url_fopen`, filopplasting og `exec`/`shell_exec` m.fl. er av. |
+| nginx | Egen fil `sites-available/unifispec`. **Bare** `index.php`, `admin.php`, `style.css` og `app.js` kan nås, og alt annet gir 404. Sikkerhetsheadere og HSTS (ved SSL) er på, og admin har rate limiting. Access-loggen er **uten query-string**, så kundenavn ikke havner i loggen. |
+| Basic auth | `/etc/nginx/unifispec.htpasswd` (SHA-512, root:www-data 640) |
+| Logrotate | `/etc/logrotate.d/unifispec` for PHP-feilloggen |
+| Kontroll | Til slutt sjekker skriptet at interne filer **ikke** kan nås, og at admin krever innlogging. |
 
 ---
 
@@ -130,9 +186,10 @@ git pull
 sudo ./install.sh
 ```
 
-Lagrede valg og passord beholdes, og databaseskjemaet oppdateres automatisk. Koden byttes ut i én operasjon, så siden aldri står halvveis oppdatert.
+Lagrede valg, passord og database beholdes, og databaseskjemaet oppdateres automatisk. Bak Cloudflare oppdateres også listen over IP-nett.
 
-Glemt passord? Kjør `sudo ./install.sh --reset-passwords`.
+- **Endre oppsett** (f.eks. fra Let's Encrypt til Cloudflare): `sudo ./install.sh --reconfigure`
+- **Glemt passord:** `sudo ./install.sh --reset-passwords`
 
 ## Sikkerhetskopi
 

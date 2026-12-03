@@ -14,7 +14,8 @@ header('X-Frame-Options: DENY');
 header('Referrer-Policy: same-origin');
 header_remove('X-Powered-By');
 
-$https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+// HTTPS settes av nginx (også bak proxy – nginx avgjør om X-Forwarded-Proto kan stoles på)
+$https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
 session_name($https ? '__Host-unifispec' : 'unifispec');
 session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'secure' => $https, 'httponly' => true, 'samesite' => 'Strict']);
 ini_set('session.use_strict_mode', '1');
