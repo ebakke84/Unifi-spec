@@ -216,9 +216,20 @@ Gjenoppretting gjør du ved å stoppe PHP-FPM, legge kopien tilbake som `unifisp
 - Hvis flere regler gir samme produkt, legges antallene sammen. Under hver linje står det hvorfor produktet er med.
 - Når du sletter et produkt eller et svaralternativ, slettes også reglene som bruker det. Produkter og kriterier kan også bare slås av («Aktiv»).
 
+## PoE-kontroll
+
+Bestillingslisten viser en PoE-kontroll som sammenligner WiFi-punktene med switchene:
+
+- **Effekt:** maks forbruk for alle WiFi-punkter mot samlet PoE-budsjett (W)
+- **PoE-porter:** antall WiFi-punkter mot antall PoE-porter
+- **PoE++-porter:** enheter som krever PoE++ (U7-Pro-XGS) mot antall PoE++-porter
+
+Holder det ikke, vises et varsel med forslag. Kontrollen tar bare med WiFi-punkter; kameraer, telefoner o.l. kommer i tillegg.
+PoE-verdiene ligger på hvert produkt og kan endres i admin (felt for switch: budsjett, porter, herav PoE++; for enhet: forbruk og om den krever PoE++).
+
 ## Eksempeldata
 
-Ved første oppstart legges standardoppsettet inn: brannmur (UCG-Fiber / UXG-Fiber), WiFi 6 (U6-Pro, U6-Mesh-Pro), WiFi 7 (U7-Pro-XG, U7-Pro-XGS), switcher (USW-Pro og USW-Pro-Max 24/48 PoE, USW-Aggregation, USW-WAN-RJ45), fibermoduler (UACC-OM-SM-10G-D-2) og 7 spørsmål med regler. Under **Admin → Innstillinger → Tilbakestill** kan du laste det inn på nytt. **Sjekk SKU-er og tommelfingerregler mot gjeldende UniFi-sortiment før appen tas i bruk.** Alt kan endres eller slettes i admin-panelet.
+Ved første oppstart legges standardoppsettet inn: brannmur (UCG-Fiber / UXG-Fiber), WiFi 6 (U6-Pro, U6-Mesh-Pro), WiFi 7 (U7-Pro-XG, U7-Pro-XGS), switcher (USW-Lite-8-PoE, USW-Pro og USW-Pro-Max 24/48 PoE, USW-Aggregation, USW-WAN-RJ45) og fibermoduler (UACC-OM-SM-10G-D-2). Selgeren oppgir antall WiFi-punkter (inne/ute) og antall 8-, 24- og 48-ports switcher. Under **Admin → Innstillinger → Tilbakestill** kan du laste standardoppsettet inn på nytt.
 
 ## Lokal testing
 

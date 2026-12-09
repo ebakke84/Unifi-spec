@@ -40,3 +40,6 @@ if (themeBtn) {
     try { localStorage.setItem('us-theme', r.dataset.theme); } catch (e) {}
   });
 }
+
+// Målere (PoE-kontroll): bredde fra data-w – settes her fordi CSP ikke tillater inline style
+document.querySelectorAll('.meter i[data-w]').forEach((el) => { el.style.width = Math.min(100, +el.dataset.w || 0) + '%'; });

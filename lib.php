@@ -90,6 +90,17 @@ CREATE TABLE IF NOT EXISTS rules (
 );
 CREATE TABLE IF NOT EXISTS login_attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL);
 SQL);
+    // PoE-data (lagt til senere – legges på eksisterende databaser)
+    $have = array_column($db->query('PRAGMA table_info(products)')->fetchAll(), 'name');
+    foreach ([
+        'poe_budget'   => 'REAL',     // switch: totalt PoE-budsjett i W
+        'poe_ports'    => 'INTEGER',  // switch: antall PoE-porter totalt
+        'poe_pp_ports' => 'INTEGER',  // switch: hvorav PoE++ (802.3bt)
+        'poe_draw'     => 'REAL',     // enhet: maks forbruk i W
+        'poe_pp'       => 'INTEGER',  // enhet: krever PoE++ (1/0)
+    ] as $col => $type) {
+        if (!in_array($col, $have, true)) $db->exec("ALTER TABLE products ADD COLUMN $col $type");
+    }
 }
 
 function setting(string $k, ?string $default = null): ?string {
@@ -105,27 +116,29 @@ function set_setting(string $k, string $v): void {
 // ---------- Eksempeldata (kun ved første oppstart) ----------
 function seed(PDO $db): void {
     $db->beginTransaction();
-    $p = $db->prepare('INSERT INTO products(sku,name,category,description,sort) VALUES(?,?,?,?,?)');
+    $p = $db->prepare('INSERT INTO products(sku,name,category,description,sort,poe_budget,poe_ports,poe_pp_ports,poe_draw,poe_pp) VALUES(?,?,?,?,?,?,?,?,?,?)');
+    // sku, navn, kategori, beskrivelse, rekkefølge, PoE-budsjett W, PoE-porter, herav PoE++, forbruk W, krever PoE++
     $products = [
         // Brannmur / gateway
-        ['UCG-Fiber', 'Cloud Gateway Fiber', 'Brannmur', 'Brannmur med innebygd UniFi-kontroller. 10G WAN, 4 × 2,5G-porter. For kunder som styres lokalt.', 10],
-        ['UXG-Fiber', 'Gateway Fiber', 'Brannmur', 'Brannmur uten egen kontroller – styres fra vår sentrale/hostede UniFi-kontroller. 10G WAN, 4 × 2,5G-porter.', 11],
+        ['UCG-Fiber', 'Cloud Gateway Fiber', 'Brannmur', 'Brannmur med innebygd UniFi-kontroller. 10G WAN, 4 × 2,5G-porter. For kunder som styres lokalt.', 10, null, null, null, null, 0],
+        ['UXG-Fiber', 'Gateway Fiber', 'Brannmur', 'Brannmur uten egen kontroller – styres fra vår sentrale/hostede UniFi-kontroller. 10G WAN, 4 × 2,5G-porter.', 11, null, null, null, null, 0],
         // Trådløst
-        ['U6-Pro', 'U6 Pro', 'Trådløst', 'WiFi 6 tilgangspunkt for tak, innendørs.', 20],
-        ['U6-Mesh-Pro', 'U6 Mesh Pro', 'Trådløst', 'WiFi 6 tilgangspunkt for utendørs bruk (vegg/stolpe, værbestandig).', 21],
-        ['U7-Pro-XG', 'U7 Pro XG', 'Trådløst', 'WiFi 7 tilgangspunkt for tak, innendørs (2x2). Passer de fleste kontorer.', 22],
-        ['U7-Pro-XGS', 'U7 Pro XGS', 'Trådløst', 'WiFi 7 tilgangspunkt for tak, innendørs (4x4). For mange brukere på samme sted, f.eks. kantine og møterom. Krever PoE++.', 23],
+        ['U6-Pro', 'U6 Pro', 'Trådløst', 'WiFi 6 tilgangspunkt for tak, innendørs. Maks 13W (PoE).', 20, null, null, null, 13, 0],
+        ['U6-Mesh-Pro', 'U6 Mesh Pro', 'Trådløst', 'WiFi 6 tilgangspunkt for utendørs bruk (vegg/stolpe, værbestandig). Maks 9W (PoE).', 21, null, null, null, 9, 0],
+        ['U7-Pro-XG', 'U7 Pro XG', 'Trådløst', 'WiFi 7 tilgangspunkt for tak, innendørs (2x2). Passer de fleste kontorer. Maks 22W (PoE+).', 22, null, null, null, 22, 0],
+        ['U7-Pro-XGS', 'U7 Pro XGS', 'Trådløst', 'WiFi 7 tilgangspunkt for tak, innendørs (4x4). For mange brukere på samme sted. Maks 29W – krever PoE++-port.', 23, null, null, null, 29, 1],
         // Switcher
-        ['USW-Pro-24-PoE', 'Switch Pro 24 PoE (400W)', 'Switch', '24-ports switch med strøm (PoE) til tilgangspunkt, telefoner og kameraer.', 30],
-        ['USW-Pro-48-PoE', 'Switch Pro 48 PoE (600W)', 'Switch', '48-ports switch med strøm (PoE).', 31],
-        ['USW-Pro-Max-24-PoE', 'Switch Pro Max 24 PoE (400W)', 'Switch', '24-ports switch med strøm (PoE), 2,5G-porter og Etherlighting.', 32],
-        ['USW-Pro-Max-48-PoE', 'Switch Pro Max 48 PoE (720W)', 'Switch', '48-ports switch med strøm (PoE), 2,5G-porter og Etherlighting.', 33],
-        ['USW-Aggregation', 'Switch Aggregation', 'Switch', 'Kjerneswitch med 8 × 10G fiberporter. Kobler sammen flere switcher/tekniske rom med fiber.', 34],
-        ['UACC-OM-SM-10G-D-2', '10G Single-Mode fibermodul (2-pakning)', 'Tilbehør', 'To SFP+-moduler for én fiberlink (én i hver ende). Single-mode, LC-kontakt, opptil 10 km.', 40],
-        ['USW-WAN-RJ45', 'WAN Switch RJ45', 'Switch', 'ISP-switch: kobler to brannmurer i HA (Shadow Mode) til én internettlinje. Krever gatewayer som støtter Shadow Mode.', 35],
+        ['USW-Lite-8-PoE', 'Switch Lite 8 PoE (52W)', 'Switch', '8-ports switch, 4 porter med PoE+ (52W totalt). Ingen fiberport.', 29, 52, 4, 0, null, 0],
+        ['USW-Pro-24-PoE', 'Switch Pro 24 PoE (400W)', 'Switch', '24 PoE-porter (16 PoE+, 8 PoE++), 2 × 10G SFP+.', 30, 400, 24, 8, null, 0],
+        ['USW-Pro-48-PoE', 'Switch Pro 48 PoE (600W)', 'Switch', '48 PoE-porter (40 PoE+, 8 PoE++), 4 × 10G SFP+.', 31, 600, 48, 8, null, 0],
+        ['USW-Pro-Max-24-PoE', 'Switch Pro Max 24 PoE (400W)', 'Switch', '24 PoE-porter (8 PoE+, 16 PoE++), 8 × 2,5G, Etherlighting, 2 × 10G SFP+.', 32, 400, 24, 16, null, 0],
+        ['USW-Pro-Max-48-PoE', 'Switch Pro Max 48 PoE (720W)', 'Switch', '48 PoE-porter (32 PoE+, 16 PoE++), 16 × 2,5G, Etherlighting, 4 × 10G SFP+.', 33, 720, 48, 16, null, 0],
+        ['USW-Aggregation', 'Switch Aggregation', 'Switch', 'Kjerneswitch med 8 × 10G fiberporter. Kobler sammen flere switcher/tekniske rom med fiber.', 34, null, null, null, null, 0],
+        ['USW-WAN-RJ45', 'WAN Switch RJ45', 'Switch', 'ISP-switch: kobler to brannmurer i HA (Shadow Mode) til én internettlinje. Krever gatewayer som støtter Shadow Mode.', 35, null, null, null, null, 0],
+        ['UACC-OM-SM-10G-D-2', '10G Single-Mode fibermodul (2-pakning)', 'Tilbehør', 'To SFP+-moduler for én fiberlink (én i hver ende). Single-mode, LC-kontakt, opptil 10 km.', 40, null, null, null, null, 0],
     ];
     $pid = [];
-    foreach ($products as $r) { $p->execute($r); $pid[$r[0]] = (int)$db->lastInsertId(); }
+    foreach ($products as $row) { $p->execute($row); $pid[$row[0]] = (int)$db->lastInsertId(); }
 
     $c = $db->prepare('INSERT INTO criteria(title,help,type,unit,sort) VALUES(?,?,?,?,?)');
     $o = $db->prepare('INSERT INTO options(criterion_id,label,sort) VALUES(?,?,?)');
@@ -139,6 +152,8 @@ function seed(PDO $db): void {
     $rule = function (int $cid, ?int $optId, ?float $min, ?float $max, ?float $per, ?int $cond, string $sku, int $qty = 1) use ($r, $pid): void {
         $r->execute([$cid, $optId, $min, $max, $per, $cond, $pid[$sku], $qty]);
     };
+    // «Én per stk» for tallspørsmål: fra 1, per 1
+    $each = function (int $cid, ?int $cond, string $sku) use ($rule): void { $rule($cid, null, 1, null, 1, $cond, $sku); };
 
     // 1. Brannmur – styres fra sentral kontroller eller lokalt?
     $c1 = $crit('Hvordan skal kundens nettverk styres?', 'Er du usikker, velg «Fra vår sentrale UniFi-kontroller».', 'choice', '', 10);
@@ -155,38 +170,40 @@ function seed(PDO $db): void {
     $w7s = $opt($c2, 'WiFi 7 – mange brukere', 3);
     $opt($c2, 'Ikke behov for WiFi', 4);
 
-    // 3. Areal → antall AP innendørs
-    $c3 = $crit('Hvor stort areal innendørs skal ha WiFi?', 'Omtrentlig areal i kvadratmeter. Ett tilgangspunkt per ca. 120 m².', 'number', 'm²', 30);
-    $rule($c3, null, 1, null, 120, $w6,  'U6-Pro');
-    $rule($c3, null, 1, null, 120, $w7,  'U7-Pro-XG');
-    $rule($c3, null, 1, null, 120, $w7s, 'U7-Pro-XGS');
+    // 3. WiFi-punkter innendørs
+    $c3 = $crit('Hvor mange WiFi-punkter innendørs?', 'Antall tilgangspunkter i tak. Modellen velges ut fra WiFi-valget over.', 'number', 'stk', 30);
+    $each($c3, $w6,  'U6-Pro');
+    $each($c3, $w7,  'U7-Pro-XG');
+    $each($c3, $w7s, 'U7-Pro-XGS');
 
-    // 4. Utendørs
-    $c4 = $crit('Trenger kunden WiFi utendørs?', 'F.eks. uteområde, lager-gård eller parkering.', 'choice', '', 40);
-    $ja = $opt($c4, 'Ja', 1);
-    $opt($c4, 'Nei', 2);
-    $rule($c4, $ja, null, null, null, null, 'U6-Mesh-Pro');
+    // 4. WiFi-punkter utendørs
+    $c4 = $crit('Hvor mange WiFi-punkter utendørs?', 'F.eks. uteområde, lager-gård eller parkering. 0 hvis ingen.', 'number', 'stk', 40);
+    $each($c4, null, 'U6-Mesh-Pro');
 
-    // 5. Switch-serie
-    $c5 = $crit('Hvilken switch-serie?', 'Pro Max er nyere, har raskere porter (2,5G) og lysende porter som gjør feilsøking enklere. Pro er rimeligere.', 'choice', '', 50);
+    // 5. Switch-serie (gjelder 24- og 48-portere)
+    $c5 = $crit('Hvilken switch-serie for 24- og 48-portere?', 'Pro Max har flere PoE++-porter (16), 2,5G-porter og lysende porter. Pro 48 har mindre PoE (600W mot 720W).', 'choice', '', 50);
     $pro    = $opt($c5, 'Pro Max (anbefalt)', 1);
     $proStd = $opt($c5, 'Pro (rimeligst)', 2);
 
-    // 7. Fiber mellom rom/etasjer → kjerneswitch
-    $c7 = $crit('Skal flere tekniske rom eller etasjer kobles sammen med fiber?', 'Velg ja hvis det blir switcher på mer enn ett sted i bygget. Fibermoduler legges til automatisk (én 2-pakning per switch).', 'choice', '', 70);
-    $fja = $opt($c7, 'Ja', 1);
-    $opt($c7, 'Nei', 2);
-    $rule($c7, $fja, null, null, null, null, 'USW-Aggregation');
+    // 9. Fiber (opprettes før switchreglene fordi de bruker svaret)
+    $c9 = $crit('Skal flere tekniske rom eller etasjer kobles sammen med fiber?', 'Velg ja hvis det blir switcher på mer enn ett sted i bygget. Fibermoduler legges til automatisk (én 2-pakning per 24/48-porter).', 'choice', '', 90);
+    $fja = $opt($c9, 'Ja', 1);
+    $opt($c9, 'Nei', 2);
+    $rule($c9, $fja, null, null, null, null, 'USW-Aggregation');
 
+    // 6–8. Antall switcher – selger taster antall av hver størrelse
+    $c6 = $crit('Hvor mange 8-ports switcher?', 'Små switcher, f.eks. på et kontor eller møterom. 4 porter med PoE+ (52W totalt).', 'number', 'stk', 60);
+    $each($c6, null, 'USW-Lite-8-PoE');
 
-    // 6. Antall kablede enheter → 24/48-port
-    $c6 = $crit('Hvor mange enheter skal kobles til med kabel?', 'Tell PC-er, skrivere, IP-telefoner, kameraer OG tilgangspunkter.', 'number', 'enheter', 60);
-    $rule($c6, null, 1,  22,   null, $pro,    'USW-Pro-Max-24-PoE');
-    $rule($c6, null, 23, null, 44,   $pro,    'USW-Pro-Max-48-PoE');
-    $rule($c6, null, 1,  22,   null, $proStd, 'USW-Pro-24-PoE');
-    $rule($c6, null, 23, null, 44,   $proStd, 'USW-Pro-48-PoE');
-    // Fibermoduler: én 2-pakning per switch (samme utregning som switchene) når fiber er valgt
-    $rule($c6, null, 1,  null, 44,   $fja,    'UACC-OM-SM-10G-D-2');
+    $c7 = $crit('Hvor mange 24-ports switcher?', '', 'number', 'stk', 70);
+    $each($c7, $pro,    'USW-Pro-Max-24-PoE');
+    $each($c7, $proStd, 'USW-Pro-24-PoE');
+    $each($c7, $fja,    'UACC-OM-SM-10G-D-2');
+
+    $c8 = $crit('Hvor mange 48-ports switcher?', '', 'number', 'stk', 80);
+    $each($c8, $pro,    'USW-Pro-Max-48-PoE');
+    $each($c8, $proStd, 'USW-Pro-48-PoE');
+    $each($c8, $fja,    'UACC-OM-SM-10G-D-2');
 
     $db->commit();
     if (setting('site_title') === null) set_setting('site_title', 'UniFi Spec');
@@ -235,6 +252,39 @@ function fmt_num($v): string { return $v === null ? '' : rtrim(rtrim(number_form
 function fmt_price(float $v): string { return number_format($v, 0, ',', ' ') . ' ' . h(setting('currency', 'kr')); }
 
 /** Beregn produktliste ut fra svar. $answers: criterion_id => option_id | tall */
+/**
+ * PoE-kontroll for en beregnet liste: sammenligner forbruk og behov for porter/PoE++
+ * hos enhetene (WiFi-punkter) med budsjett og porter på switchene.
+ */
+function poe_check(array $lines): ?array {
+    $budget = $ports = $ppPorts = $draw = $devices = $ppDevices = 0;
+    foreach ($lines as $p) {
+        $q = (int)$p['qty'];
+        $budget  += $q * (float)($p['poe_budget'] ?? 0);
+        $ports   += $q * (int)($p['poe_ports'] ?? 0);
+        $ppPorts += $q * (int)($p['poe_pp_ports'] ?? 0);
+        if ((float)($p['poe_draw'] ?? 0) > 0) {
+            $draw += $q * (float)$p['poe_draw'];
+            $devices += $q;
+            if (!empty($p['poe_pp'])) $ppDevices += $q;
+        }
+    }
+    if ($devices === 0 && $budget == 0) return null;
+    $issues = [];
+    if ($devices > 0 && $budget == 0) {
+        $issues[] = "Ingen PoE-switch er valgt, men $devices WiFi-punkt trenger strøm. Legg til switcher.";
+    } else {
+        if ($draw > $budget) $issues[] = sprintf('For lite PoE-effekt: WiFi-punktene trenger opptil %s W, switchene gir %s W. Legg til en switch til, eller bytt til en med større PoE-budsjett (Pro Max 48: 720 W).', fmt_num($draw), fmt_num($budget));
+        if ($devices > $ports) $issues[] = "For få PoE-porter: $devices WiFi-punkt, men bare $ports PoE-porter på switchene.";
+        if ($ppDevices > $ppPorts) $issues[] = "U7-Pro-XGS krever PoE++-port: $ppDevices stk, men bare $ppPorts PoE++-porter. Pro Max-switchene har 16 PoE++-porter hver, Pro har 8 – legg til en switch eller velg Pro Max.";
+    }
+    return [
+        'budget' => $budget, 'draw' => $draw, 'pct' => $budget > 0 ? (int)round($draw / $budget * 100) : null,
+        'ports' => $ports, 'devices' => $devices, 'pp_ports' => $ppPorts, 'pp_devices' => $ppDevices,
+        'issues' => $issues,
+    ];
+}
+
 function calculate(array $answers): array {
     $db = db();
     $chosen = []; // valgte option_id-er (for betingelser)

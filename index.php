@@ -72,7 +72,8 @@ page_head('Spesifiser', 'spec', 'Svar på spørsmålene, så får du en ferdig b
   <h2>Bestillingsliste<?php if ($customer): ?> <span class="sc"><?= h($customer) ?> · <?= date('d.m.Y') ?></span><?php endif; ?></h2>
   <?php
     $missing = [];
-    foreach ($criteria as $i => $c) if (($answers[(int)$c['id']] ?? '') === '') $missing[] = ($i + 1) . '. ' . $c['title'];
+    // Tallspørsmål som står tomme betyr 0 – bare valgspørsmål regnes som ubesvart
+    foreach ($criteria as $i => $c) if ($c['type'] === 'choice' && ($answers[(int)$c['id']] ?? '') === '') $missing[] = ($i + 1) . '. ' . $c['title'];
     if ($missing): ?>
     <div class="flash warn noprint">Ikke besvart – listen kan mangle produkter:<br><?= implode('<br>', array_map('h', $missing)) ?></div>
   <?php endif; ?>
@@ -85,6 +86,19 @@ page_head('Spesifiser', 'spec', 'Svar på spørsmålene, så får du en ferdig b
     <div class="tile"><b><?= $units ?></b><span>Enheter å bestille</span></div>
     <?php if ($hasPrice): ?><div class="tile"><b><?= fmt_price($total) ?></b><span>Veiledende sum</span></div><?php endif; ?>
   </div>
+  <?php $poe = poe_check($result); if ($poe): $poeOk = !$poe['issues']; ?>
+  <div class="card poe <?= $poeOk ? 'ok' : 'bad' ?>">
+    <div class="poehead"><strong>PoE-kontroll</strong><span class="tag <?= $poeOk ? 'new' : 'gone' ?>"><?= $poeOk ? 'OK' : 'Sjekk' ?></span>
+      <span class="sc">Kun WiFi-punkter er regnet med – kameraer, telefoner o.l. kommer i tillegg.</span></div>
+    <div class="poegrid">
+      <div><span>Effekt</span><b><?= fmt_num($poe['draw']) ?> / <?= fmt_num($poe['budget']) ?> W</b>
+        <?php if ($poe['pct'] !== null): ?><div class="meter"><i data-w="<?= min(100, (int)$poe['pct']) ?>"></i></div><?php endif; ?></div>
+      <div><span>PoE-porter</span><b><?= $poe['devices'] ?> / <?= $poe['ports'] ?></b></div>
+      <div><span>PoE++-porter (U7-Pro-XGS)</span><b><?= $poe['pp_devices'] ?> / <?= $poe['pp_ports'] ?></b></div>
+    </div>
+    <?php foreach ($poe['issues'] as $msg): ?><div class="flash err"><?= h($msg) ?></div><?php endforeach; ?>
+  </div>
+  <?php endif; ?>
   <div class="bar noprint">
     <button type="button" data-copy="plain">Kopier liste</button>
     <a class="btn" href="?<?= h(http_build_query(['kunde' => $customer, 'c' => $answers, 'beregn' => 1, 'format' => 'csv'])) ?>">Last ned CSV</a>

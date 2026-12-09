@@ -46,11 +46,14 @@ if ($a !== '') {
     try {
         switch ($a) {
             case 'product_save':
+                $int_or_null = fn($v) => ($v = num_or_null($v)) === null ? null : max(0, (int)$v);
                 $f = [trim($_POST['sku'] ?? ''), trim($_POST['name'] ?? ''), trim($_POST['category'] ?? '') ?: 'Annet',
-                      trim($_POST['description'] ?? ''), num_or_null($_POST['price'] ?? ''), isset($_POST['active']) ? 1 : 0, (int)($_POST['sort'] ?? 100)];
+                      trim($_POST['description'] ?? ''), num_or_null($_POST['price'] ?? ''), isset($_POST['active']) ? 1 : 0, (int)($_POST['sort'] ?? 100),
+                      num_or_null($_POST['poe_budget'] ?? ''), $int_or_null($_POST['poe_ports'] ?? ''), $int_or_null($_POST['poe_pp_ports'] ?? ''),
+                      num_or_null($_POST['poe_draw'] ?? ''), isset($_POST['poe_pp']) ? 1 : 0];
                 if ($f[0] === '' || $f[1] === '') throw new RuntimeException('SKU og navn må fylles ut.');
-                if ($id) { $db->prepare('UPDATE products SET sku=?,name=?,category=?,description=?,price=?,active=?,sort=? WHERE id=?')->execute([...$f, $id]); flash('Produkt oppdatert.'); }
-                else { $db->prepare('INSERT INTO products(sku,name,category,description,price,active,sort) VALUES(?,?,?,?,?,?,?)')->execute($f); flash('Produkt lagt til.'); }
+                if ($id) { $db->prepare('UPDATE products SET sku=?,name=?,category=?,description=?,price=?,active=?,sort=?,poe_budget=?,poe_ports=?,poe_pp_ports=?,poe_draw=?,poe_pp=? WHERE id=?')->execute([...$f, $id]); flash('Produkt oppdatert.'); }
+                else { $db->prepare('INSERT INTO products(sku,name,category,description,price,active,sort,poe_budget,poe_ports,poe_pp_ports,poe_draw,poe_pp) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')->execute($f); flash('Produkt lagt til.'); }
                 $back = 'admin.php?p=products';
                 break;
             case 'product_delete':
@@ -162,6 +165,12 @@ page_head('Admin', 'admin', 'Produkter, kriterier og regler'); ?>
     <label>Kategori<input name="category" list="cats" value="<?= h($edit['category'] ?? '') ?>" placeholder="Switch">
       <datalist id="cats"><?php foreach ($categories as $c): ?><option value="<?= h($c) ?>"><?php endforeach; ?></datalist></label>
     <label>Veil. pris <span class="muted">(valgfri)</span><input name="price" inputmode="decimal" value="<?= h(fmt_num($edit['price'] ?? null)) ?>"></label>
+    <div class="wide sectlabel">PoE <span class="muted">– brukes til PoE-kontrollen. Fyll ut for switcher (budsjett og porter) eller enheter (forbruk). La stå tomt ellers.</span></div>
+    <label>Switch: PoE-budsjett (W)<input name="poe_budget" inputmode="decimal" value="<?= h(fmt_num($edit['poe_budget'] ?? null)) ?>" placeholder="f.eks. 400"></label>
+    <label>Switch: PoE-porter totalt<input name="poe_ports" inputmode="numeric" value="<?= h($edit['poe_ports'] ?? '') ?>" placeholder="f.eks. 24"></label>
+    <label>Switch: herav PoE++<input name="poe_pp_ports" inputmode="numeric" value="<?= h($edit['poe_pp_ports'] ?? '') ?>" placeholder="f.eks. 8"></label>
+    <label>Enhet: maks forbruk (W)<input name="poe_draw" inputmode="decimal" value="<?= h(fmt_num($edit['poe_draw'] ?? null)) ?>" placeholder="f.eks. 22"></label>
+    <label class="check"><input type="checkbox" name="poe_pp" <?= !empty($edit['poe_pp']) ? 'checked' : '' ?>> Enhet krever PoE++-port</label>
     <label class="wide">Enkel beskrivelse <span class="muted">(vises for selger)</span><textarea name="description" rows="2"><?= h($edit['description'] ?? '') ?></textarea></label>
     <label>Rekkefølge<input type="number" name="sort" value="<?= (int)($edit['sort'] ?? 100) ?>"></label>
     <label class="check"><input type="checkbox" name="active" <?= ($edit['active'] ?? 1) ? 'checked' : '' ?>> Aktiv</label>
@@ -173,13 +182,17 @@ page_head('Admin', 'admin', 'Produkter, kriterier og regler'); ?>
 <div class="card">
   <h2>Produkter <span class="muted">(<?= count($products) ?>)</span></h2>
   <table class="list admin">
-    <thead><tr><th>SKU</th><th>Navn / beskrivelse</th><th>Kategori</th><th class="r">Pris</th><th></th></tr></thead>
+    <thead><tr><th>SKU</th><th>Navn / beskrivelse</th><th>Kategori</th><th>PoE</th><th class="r">Pris</th><th></th></tr></thead>
     <tbody>
     <?php foreach ($products as $x): ?>
       <tr class="<?= $x['active'] ? '' : 'inactive' ?>">
         <td class="sku"><?= h($x['sku']) ?></td>
         <td><strong><?= h($x['name']) ?></strong><?= $x['active'] ? '' : ' <span class="tag">inaktiv</span>' ?><div class="desc"><?= h($x['description']) ?></div></td>
         <td><?= h($x['category']) ?></td>
+        <td class="nowrap small"><?php
+          if ($x['poe_budget'] !== null) echo h(fmt_num($x['poe_budget']) . ' W · ' . (int)$x['poe_ports'] . ' porter' . ((int)$x['poe_pp_ports'] ? ' (' . (int)$x['poe_pp_ports'] . ' PoE++)' : ''));
+          elseif ($x['poe_draw'] !== null) echo h(fmt_num($x['poe_draw']) . ' W' . ($x['poe_pp'] ? ' · PoE++' : ''));
+          else echo '<span class="muted">–</span>'; ?></td>
         <td class="r"><?= $x['price'] !== null ? fmt_price((float)$x['price']) : '–' ?></td>
         <td class="r nowrap">
           <a class="btn small" href="?p=products&edit=<?= (int)$x['id'] ?>">Rediger</a>
