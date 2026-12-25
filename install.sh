@@ -62,7 +62,7 @@ HAVE_IPV6=yes
 SSL_CERT="" SSL_KEY=""
 
 # ---------- Utskrift ----------
-if [[ -t 1 ]]; then B=$'\e[1m' G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' N=$'\e[0m'; else B= G= Y= R= N=; fi
+if [[ -t 1 ]]; then B=$'\e[1m' D=$'\e[2m' G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' N=$'\e[0m'; else B= D= G= Y= R= N=; fi
 step() { echo; echo "${B}==> $*${N}"; }
 ok()   { echo "  ${G}✓${N} $*"; }
 warn() { echo "  ${Y}!${N} $*"; WARNINGS+=("$*"); }
@@ -211,11 +211,39 @@ ask_choice() { # ask_choice VAR "Spørsmål" standard valg1 valg2 ...
     done
 }
 ask_yn() { local yn=""; ask yn "$1 (j/n)" "$2"; [[ $yn =~ ^[jJyY] ]]; }
+
+# Forklaringstekst før et spørsmål (grå, innrykket)
+explain() { local l; for l in "$@"; do echo "    ${D}$l${N}"; done; }
+# Nummerert meny: menu VAR STANDARD "Spørsmål" "valg 1" "valg 2" ... → VAR = valgt nummer
+menu() {
+    local __mv=$1 def=$2 q=$3; shift 3
+    local n=$# i=1 reply=""
+    echo; echo "  ${B}$q${N}"
+    for o in "$@"; do printf '    %s%d)%s %s\n' "$B" "$i" "$N" "$o"; i=$((i+1)); done
+    if ! interactive; then printf -v "$__mv" '%s' "$def"; return 0; fi
+    while true; do
+        read -rp "  Velg 1–$n [$def]: " reply || true
+        reply=${reply:-$def}
+        if [[ $reply =~ ^[0-9]+$ ]] && (( reply >= 1 && reply <= n )); then printf -v "$__mv" '%s' "$reply"; return 0; fi
+        echo "    Skriv et tall fra 1 til $n."
+    done
+}
+# Spør om IP-liste til den er gyldig. Godtar også mellomrom som skilletegn.
+ask_ip_list() { # ask_ip_list VAR "Spørsmål" standard
+    local __iv=$1 q=$2 def=$3 v
+    while true; do
+        ask v "$q" "$def"
+        v=$(echo "$v" | tr -s ' ;' ',,' | sed 's/^,//; s/,$//')
+        [[ -n $v ]] || { echo "    Skriv minst én adresse."; continue; }
+        if valid_cidr_list "$v"; then printf -v "$__iv" '%s' "$v"; return 0; fi
+        echo "    Det ser ikke ut som IP-adresser. Eksempel: 203.0.113.10  eller  192.168.10.0/24"
+    done
+}
 ask_secret() { # resultat i $SECRET
     local label=$1 a b
     if ! interactive; then SECRET=$(gen_pw); remember_generated "$label"; return 0; fi
     while true; do
-        read -rsp "  $label (minst 12 tegn, tom = generer): " a; echo
+        read -rsp "  $label (minst 12 tegn – trykk Enter for å lage et sterkt passord automatisk): " a; echo
         if [[ -z $a ]]; then SECRET=$(gen_pw); remember_generated "$label"; return 0; fi
         (( ${#a} >= 12 )) || { echo "    For kort."; continue; }
         read -rsp "  Gjenta: " b; echo
@@ -449,39 +477,105 @@ configure() {
         ok "bruker lagrede innstillinger (endre med --reconfigure)"; return 0
     fi
     if interactive; then
-        while [[ -z ${SET[DOMAIN]+x} ]]; do
-            ask DOMAIN "Domene (f.eks. spec.firma.no)" "$DOMAIN"
-            valid_domain "$DOMAIN" && break; echo "    Ugyldig domene."
-        done
+        echo "    Svar på noen spørsmål. Trykk Enter for å velge forslaget i [klammer]."
+        echo "    Ingenting endres på serveren før du har sett en oppsummering og sagt ja."
 
-        if [[ -z ${SET[TLS]+x} ]]; then
-            if ask_yn "Skal serveren ha eget SSL-sertifikat? (n = Cloudflare/proxy tar seg av SSL)" "$([[ $TLS == none ]] && echo n || echo j)"; then
-                ask_choice TLS "Type sertifikat" "$([[ $TLS == custom ]] && echo custom || echo letsencrypt)" letsencrypt custom
+        # --- 1. Adresse ---
+        if [[ -z ${SET[DOMAIN]+x} ]]; then
+            echo; echo "  ${B}Hvilken nettadresse skal siden ha?${N}"
+            explain "Skriv bare navnet, uten https://. DNS for navnet må peke til denne serveren (eller til Cloudflare)." \
+                    "Eksempel: spec.firma.no"
+            while true; do
+                ask DOMAIN "Adresse" "$DOMAIN"
+                DOMAIN=${DOMAIN#http://}; DOMAIN=${DOMAIN#https://}; DOMAIN=${DOMAIN%%/*}; DOMAIN=${DOMAIN,,}
+                valid_domain "$DOMAIN" && break
+                echo "    Det ser ikke ut som en nettadresse. Eksempel: spec.firma.no"
+            done
+        fi
+
+        # --- 2. Hvordan siden nås (SSL + proxy i ett) ---
+        if [[ -z ${SET[TLS]+x} && -z ${SET[PROXY]+x} ]]; then
+            local cur=1
+            case "${PROXY:-none}/${TLS:-letsencrypt}" in
+                none/letsencrypt) cur=1 ;; cloudflare/custom) cur=2 ;; cloudflare/none) cur=3 ;;
+                none/custom) cur=4 ;; other/*) cur=5 ;; none/none) cur=6 ;; cloudflare/letsencrypt) cur=2 ;;
+            esac
+            local how
+            menu how "$cur" "Hvordan skal siden nås fra internett?" \
+                "Direkte til serveren – gratis sertifikat fra Let's Encrypt lages automatisk  ${D}(vanligst)${N}" \
+                "Via Cloudflare (oransje sky) – med Cloudflare Origin-sertifikat på serveren  ${D}(anbefalt med Cloudflare)${N}" \
+                "Via Cloudflare – uten sertifikat på serveren  ${D}(enklere, men ukryptert mellom Cloudflare og serveren)${N}" \
+                "Direkte til serveren – med eget sertifikat, f.eks. firmaets wildcard" \
+                "Via en annen proxy eller lastbalanserer" \
+                "Kun test – vanlig http uten kryptering"
+            case $how in
+                1) PROXY=none;       TLS=letsencrypt ;;
+                2) PROXY=cloudflare; TLS=custom ;;
+                3) PROXY=cloudflare; TLS=none ;;
+                4) PROXY=none;       TLS=custom ;;
+                5) PROXY=other
+                   local pc; menu pc "$([[ $TLS == custom ]] && echo 2 || echo 1)" "Snakker proxyen kryptert (https) med denne serveren?" \
+                       "Nei – proxyen tar seg av https, serveren får vanlig http" \
+                       "Ja – serveren skal ha eget sertifikat"
+                   [[ $pc == 2 ]] && TLS=custom || TLS=none ;;
+                6) PROXY=none; TLS=none; INSECURE_HTTP=yes
+                   warn "passord og data sendes ukryptert – bruk dette bare til testing" ;;
+            esac
+        fi
+
+        if [[ $TLS == custom && -z ${SET[CERT]+x} ]]; then
+            echo; echo "  ${B}Hvor ligger sertifikatet?${N}"
+            if [[ $PROXY == cloudflare ]]; then
+                explain "Lag det i Cloudflare: SSL/TLS → Origin Server → Create Certificate (PEM)." \
+                        "Lagre sertifikatet og nøkkelen som filer på serveren, f.eks.:" \
+                        "  /etc/ssl/cloudflare/$DOMAIN.pem   og   /etc/ssl/private/$DOMAIN.key" \
+                        "Husk å sette SSL/TLS-modus i Cloudflare til «Full (strict)»."
             else
-                TLS=none
+                explain "Du trenger to filer: sertifikatet (gjerne «fullchain») og den private nøkkelen, i PEM-format."
+            fi
+            while true; do ask CERT "Sertifikatfil" "${CERT:-/etc/ssl/cloudflare/$DOMAIN.pem}"; [[ -r $CERT ]] && break; echo "    Finner ikke filen $CERT."; done
+            while true; do ask KEY  "Nøkkelfil" "${KEY:-/etc/ssl/private/$DOMAIN.key}"; [[ -r $KEY ]] && break; echo "    Finner ikke filen $KEY."; done
+        fi
+
+        if [[ $TLS == letsencrypt && -z ${SET[EMAIL]+x} ]]; then
+            echo; echo "  ${B}E-post for varsel om sertifikatet${N}"
+            explain "Let's Encrypt sender e-post hvis sertifikatet ikke blir fornyet. Valgfritt – trykk Enter for å hoppe over."
+            ask EMAIL "E-post" "$EMAIL"
+        fi
+
+        if [[ $PROXY == other && -z ${SET[TRUSTED_PROXIES]+x} ]]; then
+            echo; echo "  ${B}Hvilken IP-adresse har proxyen?${N}"
+            explain "Adressen proxyen kobler til denne serveren fra. Bare trafikk fra den slippes inn." \
+                    "Flere adresser skilles med komma. Eksempel: 10.0.0.5  eller  10.0.0.0/24"
+            ask_ip_list TRUSTED_PROXIES "Proxyens IP" "$TRUSTED_PROXIES"
+        fi
+
+        # --- 3. Hvem får åpne siden ---
+        local ipnote="Tips: Det er kontorets offentlige IP som teller, ikke interne adresser som 192.168.x.x. Åpne ifconfig.me fra kontoret for å se den."
+        if [[ -z ${SET[SITE_ALLOW]+x} ]]; then
+            local who
+            menu who "$([[ -n $SITE_ALLOW ]] && echo 2 || echo 1)" "Hvem skal kunne åpne salgssiden?" \
+                "Alle på internett  ${D}(selgerne kan bruke den hvor som helst)${N}" \
+                "Bare fra bestemte IP-adresser, f.eks. kontoret eller VPN"
+            if [[ $who == 2 ]]; then
+                explain "Skriv adressene med komma mellom. Én adresse: 203.0.113.10 – et helt nett: 203.0.113.0/24" "$ipnote"
+                ask_ip_list SITE_ALLOW "IP-adresser" "$SITE_ALLOW"
+            else
+                SITE_ALLOW=""
             fi
         fi
-        if [[ $TLS == custom && -z ${SET[CERT]+x} ]]; then
-            ask CERT "Sti til sertifikat (fullchain, PEM)" "$CERT"
-            ask KEY  "Sti til privat nøkkel (PEM)" "$KEY"
+        if [[ -z ${SET[ADMIN_ALLOW]+x} ]]; then
+            local adm
+            menu adm "$([[ -n $ADMIN_ALLOW ]] && echo 2 || echo 1)" "Hvem skal kunne åpne admin-innloggingen?" \
+                "$([[ -n $SITE_ALLOW ]] && echo "De samme som salgssiden" || echo "Alle på internett")  ${D}(beskyttet av brukernavn, passord og sperre etter 5 feil)${N}" \
+                "Bare fra bestemte IP-adresser  ${D}(ekstra sikkert)${N}"
+            if [[ $adm == 2 ]]; then
+                explain "Skriv adressene med komma mellom. Én adresse: 203.0.113.10 – et helt nett: 203.0.113.0/24" "$ipnote"
+                ask_ip_list ADMIN_ALLOW "IP-adresser for admin" "$ADMIN_ALLOW"
+            else
+                ADMIN_ALLOW=""
+            fi
         fi
-        if [[ $TLS == letsencrypt && -z ${SET[EMAIL]+x} ]]; then ask EMAIL "E-post til Let's Encrypt (tom = ingen)" "$EMAIL"; fi
-
-        if [[ -z ${SET[PROXY]+x} ]]; then
-            ask_choice PROXY "Står det en proxy foran serveren" "${PROXY:-$([[ $TLS == none ]] && echo cloudflare || echo none)}" none cloudflare other
-        fi
-        if [[ $PROXY == other && -z ${SET[TRUSTED_PROXIES]+x} ]]; then
-            ask TRUSTED_PROXIES "IP-nett til proxyen (kommaseparert)" "$TRUSTED_PROXIES"
-        fi
-        if [[ $TLS == none && $PROXY == none && $INSECURE_HTTP != yes ]]; then
-            warn "uten SSL og uten proxy går passord og data ukryptert over nettet"
-            if ask_yn "Fortsette med ren HTTP (kun for test)?" n; then INSECURE_HTTP=yes; else die "avbrutt – velg SSL eller proxy"; fi
-        fi
-
-        echo
-        echo "  Tilgang – IP-nett kommaseparert, f.eks. 10.0.0.0/8,192.168.1.0/24 (tom = ingen begrensning)"
-        [[ -n ${SET[SITE_ALLOW]+x} ]]  || ask SITE_ALLOW  "Begrens HELE nettstedet til" "$SITE_ALLOW"
-        [[ -n ${SET[ADMIN_ALLOW]+x} ]] || ask ADMIN_ALLOW "Begrens admin til" "$ADMIN_ALLOW"
     fi
     TLS=${TLS:-letsencrypt}
     PROXY=${PROXY:-none}
@@ -550,7 +644,7 @@ resolve_proxy_ips() {
 }
 
 show_plan() {
-    step "Plan"
+    step "Oppsummering – dette blir gjort"
     case $TLS in
         letsencrypt) info "SSL        : Let's Encrypt (fornyes automatisk)" ;;
         custom)      info "SSL        : eget sertifikat $CERT" ;;
@@ -902,13 +996,15 @@ setup_first_admin() {
         ok "$n administrator(er) finnes (se --list-admins)"; return 0
     fi
     if interactive && [[ $PASSWORD_STDIN == no ]]; then
+        echo "    Nå lager vi den første administratoren – det er denne du logger inn i admin med."
+        echo "    Flere kan legges til senere med: sudo $0 --add-admin NAVN"
         local u; while true; do
-            ask u "Brukernavn for administrator" "$ADMIN_USER"
+            ask u "Brukernavn" "$ADMIN_USER"
             [[ $u =~ ^[A-Za-z0-9._-]{1,32}$ ]] && break; echo "    Bokstaver, tall, punktum, bindestrek og understrek – maks 32 tegn."
         done
         ADMIN_USER=$u
     fi
-    read_new_password "Passord for '$ADMIN_USER'"
+    read_new_password "Velg passord for '$ADMIN_USER'"
     cli_do "$SECRET" user:add "$ADMIN_USER"
     chmod 640 "$DB"
 }
@@ -1083,7 +1179,7 @@ main() {
         step "Kun kontroll (--check)"; ok "alle kontroller bestått – ingenting er endret"; exit 0
     fi
     echo
-    confirm "Utføre planen?" || die "avbrutt – ingenting er endret"
+    confirm "Ser dette riktig ut? Installer nå?" || die "avbrutt – ingenting er endret"
     save_conf   # registrer installasjonen før første endring, så en ny kjøring kan fullføre etter en feil
 
     # 2. Endringer

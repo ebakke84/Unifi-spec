@@ -57,17 +57,22 @@ sudo ./install.sh --check     # anbefalt først: kontroller + plan, endrer ingen
 sudo ./install.sh
 ```
 
-Skriptet spør om:
+Skriptet stiller noen enkle spørsmål med nummererte valg. Trykk Enter for å velge forslaget i [klammer]:
 
-1. **Domene**
-2. **Skal serveren ha eget SSL-sertifikat?**
-   - **Ja:** velg Let's Encrypt eller eget sertifikat (f.eks. Cloudflare Origin Certificate eller wildcard).
-   - **Nei:** serveren svarer bare på port 80, og en proxy som Cloudflare tar seg av SSL.
-3. **Står det en proxy foran?** Svar `none`, `cloudflare` eller `other`.
-4. **IP-begrensning** for hele siden og/eller admin
-5. **Brukernavn og passord** for første administrator (etter at planen er godkjent)
+1. **Hvilken nettadresse skal siden ha?** F.eks. `spec.firma.no`. Skriver du `https://` eller `/` på slutten, fjernes det automatisk.
+2. **Hvordan skal siden nås fra internett?**
+   1. Direkte til serveren – gratis sertifikat fra Let's Encrypt *(vanligst)*
+   2. Via Cloudflare – med Cloudflare Origin-sertifikat på serveren *(anbefalt med Cloudflare)*
+   3. Via Cloudflare – uten sertifikat på serveren
+   4. Direkte til serveren – med eget sertifikat, f.eks. firmaets wildcard
+   5. Via en annen proxy eller lastbalanserer
+   6. Kun test – vanlig http uten kryptering
+3. **Hvor ligger sertifikatet?** Bare ved valg 2 og 4. Skriptet sjekker at filene finnes.
+4. **Hvem skal kunne åpne salgssiden?** Alle på internett, eller bare fra bestemte IP-adresser.
+5. **Hvem skal kunne åpne admin-innloggingen?** Samme som salgssiden, eller bare fra bestemte IP-adresser.
+6. **Brukernavn og passord** for første administrator.
 
-Deretter vises en **plan** over hva som blir gjort. Ingenting endres før du svarer ja. Passord kan du skrive inn selv, eller la være tomme for å få dem generert. Genererte passord vises én gang.
+Deretter vises en **oppsummering** av hva som blir gjort. Ingenting endres før du svarer ja. Passord kan du skrive inn selv, eller trykke Enter for å få et sterkt passord laget automatisk. Det vises bare én gang.
 
 ### SSL og proxy – velg ett oppsett
 
