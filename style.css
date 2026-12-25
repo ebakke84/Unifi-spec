@@ -157,6 +157,8 @@ tr.inactive td { opacity:.5; }
 .row input { flex:1; }
 input.tiny, .row input.tiny { width:64px; flex:none; }
 form.inline { display:inline; }
+.who { display:flex; align-items:center; gap:10px; }
+form.login label { margin-bottom:12px; }
 .danger-zone { box-shadow:inset 3px 0 0 var(--dn); }
 
 @media (max-width:640px) {

@@ -2,34 +2,43 @@
 require __DIR__ . '/lib.php';
 
 $db = db();
-$hash = setting('admin_hash');
-$authed = !empty($_SESSION['admin']);
+$me = current_user();
 $a = $_POST['a'] ?? '';
 
-// ---------- Første oppsett / innlogging ----------
-if ($a === 'login' && $hash) {
+// ---------- Innlogging ----------
+if ($a === 'login') {
     csrf_check();
-    if (login_blocked()) { flash('For mange feilede forsøk. Prøv igjen om 15 minutter.', 'err'); redirect('admin.php'); }
-    if (password_verify((string)($_POST['pw'] ?? ''), $hash)) {
-        login_reset();
-        if (password_needs_rehash($hash, PASSWORD_DEFAULT)) set_setting('admin_hash', password_hash((string)$_POST['pw'], PASSWORD_DEFAULT));
-        session_regenerate_id(true); $_SESSION['admin'] = true; redirect('admin.php');
+    $user = trim((string)($_POST['user'] ?? ''));
+    $pw = (string)($_POST['pw'] ?? '');
+    if (login_blocked($user)) { flash('For mange feilede forsøk. Prøv igjen om 15 minutter.', 'err'); redirect('admin.php'); }
+    $u = preg_match(USERNAME_RE, $user) ? user_find($user) : null;
+    // Samme tidsbruk om brukeren finnes eller ikke
+    $hash = $u['hash'] ?? password_hash('ingen-bruker', PASSWORD_DEFAULT);
+    if (password_verify($pw, $hash) && $u) {
+        login_reset($user);
+        if (password_needs_rehash($u['hash'], PASSWORD_DEFAULT)) user_set_password($u['username'], $pw);
+        db()->prepare('UPDATE users SET last_login = ? WHERE id = ?')->execute([time(), $u['id']]);
+        session_regenerate_id(true);
+        $_SESSION['uid'] = (int)$u['id']; $_SESSION['uname'] = $u['username'];
+        redirect('admin.php');
     }
-    login_failed(); usleep(800000); flash('Feil passord.', 'err'); redirect('admin.php');
+    login_failed($user); usleep(800000);
+    flash('Feil brukernavn eller passord.', 'err'); redirect('admin.php');
 }
 if ($a === 'logout') { csrf_check(); $_SESSION = []; session_destroy(); session_start(); redirect('admin.php'); }
 
-if (!$authed) {
+if (!$me) {
     page_head('Admin', 'admin', 'Innlogging'); ?>
     <div class="card narrow">
-      <?php if (!$hash): ?>
+      <?php if (!user_count()): ?>
         <h1>Admin er ikke satt opp</h1>
-        <p>Sett admin-passord fra kommandolinjen på serveren:</p>
-        <pre><code>sudo -u unifispec php /var/www/unifispec/bin/set-password.php</code></pre>
+        <p>Lag en administrator fra kommandolinjen på serveren:</p>
+        <pre><code>sudo ./install.sh --add-admin admin</code></pre>
       <?php else: ?>
         <h1>Logg inn</h1>
-        <form method="post"><?= csrf_field() ?><input type="hidden" name="a" value="login">
-          <label>Passord<input type="password" name="pw" required autofocus></label>
+        <form method="post" class="login"><?= csrf_field() ?><input type="hidden" name="a" value="login">
+          <label>Brukernavn<input name="user" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
+          <label>Passord<input type="password" name="pw" autocomplete="current-password" required></label>
           <button class="btn primary">Logg inn</button>
         </form>
       <?php endif; ?>
@@ -114,9 +123,10 @@ if ($a !== '') {
                 break;
             case 'password_change':
                 $pw = (string)($_POST['pw'] ?? '');
-                if (!password_verify((string)($_POST['old'] ?? ''), $hash)) throw new RuntimeException('Nåværende passord er feil.');
-                if (strlen($pw) < 12 || $pw !== ($_POST['pw2'] ?? '')) throw new RuntimeException('Nytt passord må være minst 12 tegn og like i begge feltene.');
-                set_setting('admin_hash', password_hash($pw, PASSWORD_DEFAULT));
+                if (!password_verify((string)($_POST['old'] ?? ''), $me['hash'])) throw new RuntimeException('Nåværende passord er feil.');
+                if (strlen($pw) < PASSWORD_MIN || $pw !== ($_POST['pw2'] ?? '')) throw new RuntimeException('Nytt passord må være minst ' . PASSWORD_MIN . ' tegn og like i begge feltene.');
+                user_set_password($me['username'], $pw);
+                session_regenerate_id(true);
                 flash('Passord endret.'); $back = 'admin.php?p=settings';
                 break;
             case 'reset_defaults':
@@ -149,7 +159,7 @@ page_head('Admin', 'admin', 'Produkter, kriterier og regler'); ?>
     <a href="?p=criteria" class="<?= in_array($p, ['criteria', 'criterion']) ? 'on' : '' ?>">Kriterier &amp; regler</a>
     <a href="?p=settings" class="<?= $p === 'settings' ? 'on' : '' ?>">Innstillinger</a>
   </nav>
-  <form method="post"><?= csrf_field() ?><input type="hidden" name="a" value="logout"><button class="btn small">Logg ut</button></form>
+  <form method="post" class="who"><span class="muted small">Innlogget som <strong><?= h($me['username']) ?></strong></span><?= csrf_field() ?><input type="hidden" name="a" value="logout"><button class="btn small">Logg ut</button></form>
 </div>
 
 <?php if ($p === 'products'):
@@ -370,7 +380,22 @@ page_head('Admin', 'admin', 'Produkter, kriterier og regler'); ?>
   </form>
 </div>
 <div class="card">
-  <h2>Bytt admin-passord</h2>
+  <h2>Administratorer</h2>
+  <table class="list admin">
+    <thead><tr><th>Brukernavn</th><th>Opprettet</th><th>Sist innlogget</th></tr></thead>
+    <tbody>
+    <?php foreach (db()->query('SELECT * FROM users ORDER BY username') as $u): ?>
+      <tr><td><strong><?= h($u['username']) ?></strong><?= (int)$u['id'] === (int)$me['id'] ? ' <span class="tag chg">deg</span>' : '' ?></td>
+        <td><?= date('d.m.Y', (int)$u['created']) ?></td>
+        <td><?= $u['last_login'] ? date('d.m.Y H:i', (int)$u['last_login']) : '<span class="muted">aldri</span>' ?></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <p class="muted small">Administratorer legges til, fjernes og får nytt passord fra serveren:
+    <code>sudo ./install.sh --add-admin NAVN</code> · <code>--admin-password NAVN</code> · <code>--remove-admin NAVN</code></p>
+</div>
+<div class="card">
+  <h2>Bytt ditt passord <span class="muted">(<?= h($me['username']) ?>)</span></h2>
   <form method="post" class="grid">
     <?= csrf_field() ?><input type="hidden" name="a" value="password_change">
     <label>Nåværende<input type="password" name="old" required></label>

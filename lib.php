@@ -23,7 +23,7 @@ ini_set('session.use_only_cookies', '1');
 session_start();
 
 // Logg ut admin etter inaktivitet
-if (!empty($_SESSION['admin']) && time() - ($_SESSION['last'] ?? 0) > ADMIN_IDLE_SECONDS) unset($_SESSION['admin']);
+if (!empty($_SESSION['uid']) && time() - ($_SESSION['last'] ?? 0) > ADMIN_IDLE_SECONDS) unset($_SESSION['uid'], $_SESSION['uname']);
 $_SESSION['last'] = time();
 }
 
@@ -89,7 +89,23 @@ CREATE TABLE IF NOT EXISTS rules (
   qty INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS login_attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  hash TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  last_login INTEGER
+);
 SQL);
+    // Sperre også per brukernavn (lagt til senere)
+    $la = array_column($db->query('PRAGMA table_info(login_attempts)')->fetchAll(), 'name');
+    if (!in_array('who', $la, true)) $db->exec("ALTER TABLE login_attempts ADD COLUMN who TEXT NOT NULL DEFAULT ''");
+    // Tidligere versjoner hadde ett felles admin-passord – flytt det til brukeren «admin»
+    $old = $db->query("SELECT v FROM settings WHERE k='admin_hash'")->fetchColumn();
+    if ($old !== false && !(int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn()) {
+        $db->prepare('INSERT INTO users(username,hash,created) VALUES(?,?,?)')->execute(['admin', $old, time()]);
+        $db->exec("DELETE FROM settings WHERE k='admin_hash'");
+    }
     // PoE-data (lagt til senere – legges på eksisterende databaser)
     $have = array_column($db->query('PRAGMA table_info(products)')->fetchAll(), 'name');
     foreach ([
@@ -232,18 +248,48 @@ function flash(?string $msg = null, string $type = 'ok') {
     if ($msg !== null) { $_SESSION['flash'][] = [$type, $msg]; return null; }
     $f = $_SESSION['flash'] ?? []; unset($_SESSION['flash']); return $f;
 }
-// Enkel brute force-sperre: maks 5 feilede innlogginger per IP per 15 min
+// Brute force-sperre: maks 5 feilede innlogginger per IP, og per brukernavn, per 15 min
 const LOGIN_MAX_FAILS = 5;
 const LOGIN_WINDOW = 900;
 function client_ip(): string { return (string)($_SERVER['REMOTE_ADDR'] ?? '0'); }
-function login_blocked(): bool {
+function login_blocked(string $user = ''): bool {
     db()->prepare('DELETE FROM login_attempts WHERE ts < ?')->execute([time() - LOGIN_WINDOW]);
     $st = db()->prepare('SELECT COUNT(*) FROM login_attempts WHERE ip = ?');
     $st->execute([client_ip()]);
+    if ((int)$st->fetchColumn() >= LOGIN_MAX_FAILS) return true;
+    if ($user === '') return false;
+    $st = db()->prepare('SELECT COUNT(*) FROM login_attempts WHERE who = ? COLLATE NOCASE');
+    $st->execute([$user]);
     return (int)$st->fetchColumn() >= LOGIN_MAX_FAILS;
 }
-function login_failed(): void { db()->prepare('INSERT INTO login_attempts(ip, ts) VALUES(?, ?)')->execute([client_ip(), time()]); }
-function login_reset(): void { db()->prepare('DELETE FROM login_attempts WHERE ip = ?')->execute([client_ip()]); }
+function login_failed(string $user = ''): void { db()->prepare('INSERT INTO login_attempts(ip, ts, who) VALUES(?, ?, ?)')->execute([client_ip(), time(), $user]); }
+function login_reset(string $user = ''): void {
+    db()->prepare('DELETE FROM login_attempts WHERE ip = ? OR (who <> \'\' AND who = ? COLLATE NOCASE)')->execute([client_ip(), $user]);
+}
+
+// ---------- Brukere ----------
+const USERNAME_RE = '/^[A-Za-z0-9._-]{1,32}$/';
+const PASSWORD_MIN = 12;
+function user_find(string $username): ?array {
+    $st = db()->prepare('SELECT * FROM users WHERE username = ?');
+    $st->execute([$username]);
+    return $st->fetch() ?: null;
+}
+function user_count(): int { return (int)db()->query('SELECT COUNT(*) FROM users')->fetchColumn(); }
+function user_set_password(string $username, string $pw): void {
+    db()->prepare('UPDATE users SET hash = ? WHERE username = ?')->execute([password_hash($pw, PASSWORD_DEFAULT), $username]);
+}
+/** Innlogget bruker – null hvis ikke innlogget eller brukeren er slettet. */
+function current_user(): ?array {
+    static $u = false;
+    if ($u !== false) return $u;
+    if (empty($_SESSION['uid'])) return $u = null;
+    $st = db()->prepare('SELECT * FROM users WHERE id = ?');
+    $st->execute([(int)$_SESSION['uid']]);
+    $u = $st->fetch() ?: null;
+    if (!$u) unset($_SESSION['uid'], $_SESSION['uname']);
+    return $u;
+}
 
 function redirect(string $url): never { header('Location: ' . $url); exit; }
 

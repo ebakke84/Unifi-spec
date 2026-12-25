@@ -28,7 +28,7 @@ readonly FPM_SOCK=/run/php/unifispec.sock
 readonly DB=$DATA_DIR/unifispec.sqlite
 SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly SRC_DIR
-readonly APP_FILES=(index.php admin.php lib.php config.php app.js theme.js style.css bin/set-password.php)
+readonly APP_FILES=(index.php admin.php lib.php config.php app.js theme.js style.css bin/cli.php)
 # Navn vi bruker i nginx sin felles http-kontekst – må ikke finnes fra før
 readonly NGINX_NAMES='unifispec_(post_key|post|admin|ssl|noquery|from_proxy|https)'
 
@@ -45,13 +45,15 @@ TRUSTED_PROXIES=""     # for PROXY=other
 ORIGIN_LOCK=yes        # bak proxy: avvis trafikk som ikke kommer fra proxyen
 SITE_ALLOW=""
 ADMIN_ALLOW=""
-BASIC_AUTH=yes
-BASIC_USER=admin
-ADMIN_OPEN=no
+ADMIN_USER=admin      # brukernavn for første administrator
+SITE_TITLE=""          # app-innstillinger (lagres i databasen, ikke i install.conf)
+CURRENCY=""
+PASSWORD_STDIN=no
+ACTION="" ACTION_ARG=""
 INSECURE_HTTP=no
 PHPV=""
 
-CHECK_ONLY=no RECONFIGURE=no RESET_PASSWORDS=no ASSUME_YES=no UNINSTALL=no PURGE=no
+CHECK_ONLY=no RECONFIGURE=no ASSUME_YES=no UNINSTALL=no PURGE=no
 INSTALLED=no
 declare -A SET=()      # hvilke valg som er gitt som flagg (vinner over lagrede)
 PLAN=() PKGS=() GENERATED=() WARNINGS=()
@@ -73,47 +75,65 @@ usage() {
 cat <<EOF
 Bruk: sudo $0 [valg]
 
-Generelt
-  --check                  Kjør alle kontroller og vis plan – endrer ingenting
-  -y, --yes                Ikke spør om bekreftelse (for automatisering)
-  --reconfigure            Spør om innstillinger på nytt (ellers brukes lagrede)
-  --reset-passwords        Sett nytt basic auth- og admin-passord
-  --uninstall [--purge]    Fjern appen (--purge: også database, logger, systembruker)
+Installasjon og oppdatering
+  (ingen valg)               Første gang: installer (spør om det som trengs). Senere: oppdater med lagrede valg.
+  --check                    Kjør alle kontroller og vis plan – endrer ingenting
+  -y, --yes                  Ikke spør om bekreftelse (for automatisering)
+  --reconfigure              Spør om alle innstillinger på nytt
+  --show-config              Vis lagrede valg, app-innstillinger og administratorer
+  --uninstall [--purge]      Fjern appen (--purge: også database, logger og systembruker)
 
 Domene og SSL
-  --domain NAVN            Domenet siden skal ligge på
-  --tls letsencrypt        Sertifikat fra Let's Encrypt (standard)
+  --domain NAVN              Domenet siden skal ligge på
+  --tls letsencrypt          Sertifikat fra Let's Encrypt (standard)
   --tls custom --cert F --key F
-                           Eget sertifikat, f.eks. Cloudflare Origin Certificate eller wildcard
-  --tls none               Ingen SSL på serveren (kun port 80) – for bruk bak Cloudflare/proxy
-  --email ADRESSE          E-post til Let's Encrypt
+                             Eget sertifikat, f.eks. Cloudflare Origin Certificate eller wildcard
+  --tls none                 Ingen SSL på serveren (kun port 80) – for bruk bak Cloudflare/proxy
+  --email ADRESSE            E-post til Let's Encrypt
 
 Proxy foran serveren
-  --proxy none             Ingen proxy (standard)
-  --proxy cloudflare       Cloudflare-proxy: henter ekte klient-IP fra CF-Connecting-IP
+  --proxy none               Ingen proxy (standard)
+  --proxy cloudflare         Cloudflare: ekte klient-IP fra CF-Connecting-IP
   --proxy other --trusted-proxies LISTE
-                           Annen reverse proxy / load balancer (X-Forwarded-For)
-  --no-origin-lock         Tillat også trafikk direkte til serveren utenom proxyen (frarådes)
+                             Annen reverse proxy / load balancer (X-Forwarded-For)
+  --origin-lock              Avvis trafikk som ikke kommer via proxyen (standard bak proxy)
+  --no-origin-lock           Tillat også trafikk direkte til serveren (frarådes)
 
-Tilgang
-  --site-allow LISTE       Begrens HELE nettstedet til IP-nett, kommaseparert
-  --admin-allow LISTE      Begrens admin.php til IP-nett
-  --no-basic-auth          Ingen basic auth foran admin (krever IP-begrensning)
-  --basic-auth-user NAVN   Brukernavn for basic auth (standard: admin)
-  --admin-open             Tillat admin uten nginx-beskyttelse (frarådes)
-  --insecure-http          Tillat HTTP uten SSL og uten proxy (kun for test)
+Tilgang (IP-nett kommaseparert, IPv4/IPv6)
+  --site-allow LISTE         Begrens HELE nettstedet til IP-nett
+  --no-site-allow            Fjern begrensningen – salgssiden åpen for alle
+  --admin-allow LISTE        Begrens admin til IP-nett
+  --no-admin-allow           Fjern begrensningen – innloggingssiden åpen for alle
+  --insecure-http            Tillat HTTP uten SSL og uten proxy (kun for test)
+  --no-insecure-http         Slå av igjen
+
+Administratorer (innlogging med brukernavn og passord)
+  --admin-user NAVN          Brukernavn for første administrator ved installasjon (standard: admin)
+  --list-admins              Vis administratorer
+  --add-admin NAVN           Legg til administrator
+  --admin-password NAVN      Sett nytt passord (nullstiller også innloggingssperre)
+  --remove-admin NAVN        Slett administrator (ikke den siste)
+  --password-stdin           Les passordet fra stdin i stedet for å spørre (for automatisering)
+
+App
+  --site-title TEKST         Sidetittel (vises øverst og i fanen)
+  --currency TEKST           Valuta for veiledende priser (standard: kr)
+  --reset-catalog            Tilbakestill produkter, spørsmål og regler til standardoppsettet
 
 Lagrede valg: $CONF_FILE
 EOF
 }
 
+set_action() {
+    [[ -z $ACTION ]] || die "bare én av --list-admins/--add-admin/--admin-password/--remove-admin/--show-config/--reset-catalog om gangen"
+    ACTION=$1; ACTION_ARG=${2-}
+}
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --check)            CHECK_ONLY=yes ;;
             -y|--yes)           ASSUME_YES=yes ;;
             --reconfigure)      RECONFIGURE=yes ;;
-            --reset-passwords)  RESET_PASSWORDS=yes ;;
             --uninstall)        UNINSTALL=yes ;;
             --purge)            PURGE=yes ;;
             --domain)           DOMAIN=${2:?}; SET[DOMAIN]=1; shift ;;
@@ -123,13 +143,28 @@ parse_args() {
             --key)              KEY=${2:?}; SET[KEY]=1; shift ;;
             --proxy)            PROXY=${2:?}; SET[PROXY]=1; shift ;;
             --trusted-proxies)  TRUSTED_PROXIES=${2:?}; SET[TRUSTED_PROXIES]=1; shift ;;
+            --origin-lock)      ORIGIN_LOCK=yes; SET[ORIGIN_LOCK]=1 ;;
             --no-origin-lock)   ORIGIN_LOCK=no; SET[ORIGIN_LOCK]=1 ;;
-            --site-allow)       SITE_ALLOW=${2-}; SET[SITE_ALLOW]=1; shift ;;
-            --admin-allow)      ADMIN_ALLOW=${2-}; SET[ADMIN_ALLOW]=1; shift ;;
-            --no-basic-auth)    BASIC_AUTH=no; SET[BASIC_AUTH]=1 ;;
-            --basic-auth-user)  BASIC_USER=${2:?}; SET[BASIC_USER]=1; shift ;;
-            --admin-open)       ADMIN_OPEN=yes; SET[ADMIN_OPEN]=1 ;;
+            --site-allow)       SITE_ALLOW=${2:?}; SET[SITE_ALLOW]=1; shift ;;
+            --no-site-allow)    SITE_ALLOW=""; SET[SITE_ALLOW]=1 ;;
+            --admin-allow)      ADMIN_ALLOW=${2:?}; SET[ADMIN_ALLOW]=1; shift ;;
+            --no-admin-allow)   ADMIN_ALLOW=""; SET[ADMIN_ALLOW]=1 ;;
             --insecure-http)    INSECURE_HTTP=yes; SET[INSECURE_HTTP]=1 ;;
+            --no-insecure-http) INSECURE_HTTP=no; SET[INSECURE_HTTP]=1 ;;
+            --admin-user)       ADMIN_USER=${2:?}; shift ;;
+            --password-stdin)   PASSWORD_STDIN=yes ;;
+            --site-title)       SITE_TITLE=${2:?}; shift ;;
+            --currency)         CURRENCY=${2:?}; shift ;;
+            --list-admins)      set_action list-admins ;;
+            --add-admin)        set_action add-admin "${2:?}"; shift ;;
+            --admin-password)   set_action admin-password "${2:?}"; shift ;;
+            --remove-admin)     set_action remove-admin "${2:?}"; shift ;;
+            --show-config)      set_action show-config ;;
+            --reset-catalog)    set_action reset-catalog ;;
+            --reset-passwords)  die "--reset-passwords er erstattet av --admin-password NAVN (se --list-admins)" ;;
+            --no-basic-auth|--admin-open)
+                                echo "Merk: $1 trengs ikke lenger – basic auth er erstattet av innloggingssiden. Ignorert." ;;
+            --basic-auth-user)  echo "Merk: --basic-auth-user trengs ikke lenger. Ignorert."; shift ;;
             -h|--help)          usage; exit 0 ;;
             *) die "ukjent valg: $1 (se --help)" ;;
         esac
@@ -200,7 +235,7 @@ confirm() {
 }
 
 # ---------- Lagrede valg ----------
-readonly SAVED_VARS=(DOMAIN TLS EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW BASIC_AUTH BASIC_USER ADMIN_OPEN INSECURE_HTTP PHPV)
+readonly SAVED_VARS=(DOMAIN TLS EMAIL CERT KEY PROXY TRUSTED_PROXIES ORIGIN_LOCK SITE_ALLOW ADMIN_ALLOW INSECURE_HTTP PHPV)
 load_conf() {
     [[ -f $CONF_FILE ]] || return 0
     INSTALLED=yes
@@ -305,7 +340,6 @@ $(sed 's/^/      /' <<<"$hits")"
     if [[ -e $NGINX_SITE ]] && ! has_marker "$NGINX_SITE"; then die "$NGINX_SITE finnes og er ikke laget av dette skriptet"; fi
     if [[ -L $NGINX_LINK && $(readlink -f "$NGINX_LINK") != "$NGINX_SITE" ]]; then die "$NGINX_LINK peker et annet sted"; fi
     if [[ -e $NGINX_LINK && ! -L $NGINX_LINK ]]; then die "$NGINX_LINK finnes og er ikke en symlink fra dette skriptet"; fi
-    if [[ -e $HTPASSWD && $INSTALLED == no ]]; then die "$HTPASSWD finnes allerede (ikke fra dette skriptet)"; fi
     ok "nginx-filene til UniFi Spec er ledige eller våre egne"
 
     if [[ $TLS != none ]] && ! grep -qE 'listen[^;]*443[^;]*default_server' <<<"$others"; then
@@ -448,10 +482,6 @@ configure() {
         echo "  Tilgang – IP-nett kommaseparert, f.eks. 10.0.0.0/8,192.168.1.0/24 (tom = ingen begrensning)"
         [[ -n ${SET[SITE_ALLOW]+x} ]]  || ask SITE_ALLOW  "Begrens HELE nettstedet til" "$SITE_ALLOW"
         [[ -n ${SET[ADMIN_ALLOW]+x} ]] || ask ADMIN_ALLOW "Begrens admin til" "$ADMIN_ALLOW"
-        if [[ -z ${SET[BASIC_AUTH]+x} ]]; then
-            if ask_yn "Basic auth (ekstra passord i nginx) foran admin?" "$([[ $BASIC_AUTH == yes ]] && echo j || echo n)"; then BASIC_AUTH=yes; else BASIC_AUTH=no; fi
-        fi
-        if [[ $BASIC_AUTH == yes && -z ${SET[BASIC_USER]+x} ]]; then ask BASIC_USER "Brukernavn for basic auth" "$BASIC_USER"; fi
     fi
     TLS=${TLS:-letsencrypt}
     PROXY=${PROXY:-none}
@@ -466,7 +496,9 @@ validate() {
     valid_cidr_list "$SITE_ALLOW"      || die "ugyldig IP-liste (site-allow): $SITE_ALLOW"
     valid_cidr_list "$ADMIN_ALLOW"     || die "ugyldig IP-liste (admin-allow): $ADMIN_ALLOW"
     valid_cidr_list "$TRUSTED_PROXIES" || die "ugyldig IP-liste (trusted-proxies): $TRUSTED_PROXIES"
-    [[ $BASIC_USER =~ ^[A-Za-z0-9._-]{1,32}$ ]] || die "ugyldig brukernavn for basic auth"
+    [[ $ADMIN_USER =~ ^[A-Za-z0-9._-]{1,32}$ ]] || die "ugyldig brukernavn for administrator: $ADMIN_USER"
+    [[ -z $SITE_TITLE || ${#SITE_TITLE} -le 80 ]] || die "sidetittelen kan være maks 80 tegn"
+    [[ -z $CURRENCY || ${#CURRENCY} -le 10 ]] || die "valuta kan være maks 10 tegn"
     if [[ -n $EMAIL && ! $EMAIL =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then die "ugyldig e-post: $EMAIL"; fi
 
     if [[ $TLS == custom ]]; then
@@ -484,9 +516,6 @@ validate() {
     if [[ $PROXY == other && -z $TRUSTED_PROXIES ]]; then die "--proxy other krever --trusted-proxies"; fi
     if [[ $TLS == none && $PROXY == none && $INSECURE_HTTP != yes ]]; then
         die "--tls none uten proxy betyr ukryptert trafikk. Bruk --proxy cloudflare/other, eller --insecure-http for test."
-    fi
-    if [[ $BASIC_AUTH == no && -z $ADMIN_ALLOW && -z $SITE_ALLOW && $ADMIN_OPEN != yes ]]; then
-        die "admin ville vært åpent for hele internett. Bruk basic auth, --admin-allow/--site-allow, eller --admin-open."
     fi
     if [[ $PROXY == cloudflare && $TLS == letsencrypt ]]; then
         warn "Let's Encrypt bak Cloudflare kan feile («Always Use HTTPS»). Anbefalt: Cloudflare Origin Certificate med --tls custom og SSL-modus Full (strict)."
@@ -534,13 +563,10 @@ show_plan() {
     esac
     info "Domene     : $DOMAIN"
     info "Salgsside  : $([[ -n $SITE_ALLOW ]] && echo "kun fra $SITE_ALLOW" || echo "åpen")"
-    local adm=()
-    [[ $BASIC_AUTH == yes ]] && adm+=("basic auth ($BASIC_USER)")
-    [[ -n $ADMIN_ALLOW ]] && adm+=("kun fra $ADMIN_ALLOW")
-    [[ -z $ADMIN_ALLOW && -n $SITE_ALLOW ]] && adm+=("kun fra $SITE_ALLOW")
-    (( ${#adm[@]} )) || adm+=("kun appens innlogging (--admin-open)")
-    local joined="" a; for a in "${adm[@]}"; do joined+="${joined:+ + }$a"; done
-    info "Admin      : $joined"
+    local adm="innloggingsside (brukernavn + passord, sperre etter 5 feil)"
+    if [[ -n $ADMIN_ALLOW ]]; then adm+=", kun fra $ADMIN_ALLOW"
+    elif [[ -n $SITE_ALLOW ]]; then adm+=", kun fra $SITE_ALLOW"; fi
+    info "Admin      : $adm"
     echo
     if [[ $INSTALLED == no ]]; then
         plan "opprette systembruker $APP_USER (ingen innlogging)"
@@ -705,10 +731,6 @@ app_server_body() {
     echo "    location = /admin.php {"
     if [[ -n $ADMIN_ALLOW ]]; then allow_lines "$ADMIN_ALLOW" "        "
     elif [[ -n $SITE_ALLOW ]]; then echo "        # (arver IP-begrensningen for nettstedet)"; fi
-    if [[ $BASIC_AUTH == yes ]]; then
-        echo "        auth_basic \"UniFi Spec admin\";"
-        echo "        auth_basic_user_file $HTPASSWD;"
-    fi
     echo
     echo "        limit_req zone=unifispec_admin burst=60 nodelay;"
     echo "        limit_req zone=unifispec_post  burst=10 nodelay;"
@@ -849,32 +871,100 @@ setup_tls() {
     ok "sertifikat hentet (fornyes automatisk av certbot)"
 }
 
-setup_basic_auth() {
-    if [[ $BASIC_AUTH == no ]]; then rm -f "$HTPASSWD"; return 0; fi
-    step "Basic auth for admin"
-    if [[ -s $HTPASSWD && $RESET_PASSWORDS == no ]] && grep -q "^$BASIC_USER:" "$HTPASSWD"; then
-        ok "beholder eksisterende passord for '$BASIC_USER'"; return 0
-    fi
-    ask_secret "Basic auth-passord for '$BASIC_USER'"
-    local hash tmp
-    hash=$(openssl passwd -6 -stdin <<<"$SECRET")
-    tmp=$(mktemp /etc/nginx/.unifispec.htpasswd.XXXXXX)
-    printf '%s:%s\n' "$BASIC_USER" "$hash" >"$tmp"
-    chown root:www-data "$tmp"; chmod 640 "$tmp"; mv "$tmp" "$HTPASSWD"
-    ok "$HTPASSWD (SHA-512, root:www-data 640)"
+app_cli() { runuser -u "$APP_USER" -- "/usr/bin/php$PHPV" "$APP_DIR/bin/cli.php" "$@"; }
+# Kjør en cli-kommando: vis resultatet som ✓, eller stopp med feilmeldingen fra appen. Passord via $1 (tom = ingen stdin).
+cli_do() {
+    local input=$1 out; shift
+    if [[ -n $input ]]; then out=$(printf '%s\n' "$input" | app_cli "$@" 2>&1) || die "${out#Feil: }"
+    else out=$(app_cli "$@" </dev/null 2>&1) || die "${out#Feil: }"; fi
+    ok "$out"
 }
 
-setup_admin_password() {
-    step "Admin-passord i appen"
-    local has=0
-    if [[ -f $DB ]]; then
-        has=$("/usr/bin/php$PHPV" -r '$d = new PDO("sqlite:" . $argv[1]); $s = $d->prepare("SELECT COUNT(*) FROM settings WHERE k = ?"); $s->execute([$argv[2]]); echo (int)$s->fetchColumn();' "$DB" admin_hash 2>/dev/null || echo 0)
+# Tidligere versjoner brukte nginx basic auth – erstattet av innloggingssiden
+cleanup_legacy() {
+    if [[ $INSTALLED == yes && -f $HTPASSWD ]]; then rm -f "$HTPASSWD"; ok "fjernet gammel basic auth (erstattet av innloggingssiden)"; fi
+    return 0
+}
+
+read_new_password() { # resultat i $SECRET
+    if [[ $PASSWORD_STDIN == yes ]]; then
+        IFS= read -r SECRET || die "fikk ikke passord på stdin"
+        (( ${#SECRET} >= 12 )) || die "passordet må være minst 12 tegn"
+        return 0
     fi
-    if [[ $has == 1 && $RESET_PASSWORDS == no ]]; then ok "allerede satt (endre i admin eller med --reset-passwords)"; return 0; fi
-    ask_secret "Admin-passord (innlogging i admin.php)"
-    printf '%s\n%s\n' "$SECRET" "$SECRET" | runuser -u "$APP_USER" -- "/usr/bin/php$PHPV" "$APP_DIR/bin/set-password.php" >/dev/null
+    ask_secret "$1"
+}
+
+setup_first_admin() {
+    step "Administrator"
+    local n; n=$(app_cli user:count 2>/dev/null || echo 0)
+    if [[ $n =~ ^[0-9]+$ ]] && (( n > 0 )); then
+        ok "$n administrator(er) finnes (se --list-admins)"; return 0
+    fi
+    if interactive && [[ $PASSWORD_STDIN == no ]]; then
+        local u; while true; do
+            ask u "Brukernavn for administrator" "$ADMIN_USER"
+            [[ $u =~ ^[A-Za-z0-9._-]{1,32}$ ]] && break; echo "    Bokstaver, tall, punktum, bindestrek og understrek – maks 32 tegn."
+        done
+        ADMIN_USER=$u
+    fi
+    read_new_password "Passord for '$ADMIN_USER'"
+    cli_do "$SECRET" user:add "$ADMIN_USER"
     chmod 640 "$DB"
-    ok "satt"
+}
+
+apply_app_settings() {
+    [[ -n $SITE_TITLE || -n $CURRENCY ]] || return 0
+    step "App-innstillinger"
+    [[ -n $SITE_TITLE ]] && cli_do "" setting:set site_title "$SITE_TITLE"
+    [[ -n $CURRENCY ]]   && cli_do "" setting:set currency "$CURRENCY"
+    return 0
+}
+
+# ---------- Hurtighandlinger på en installert app (uten full kjøring) ----------
+run_action() {
+    [[ -f $CONF_FILE ]] || die "UniFi Spec er ikke installert ennå – kjør sudo $0 først"
+    load_conf
+    [[ -n $PHPV && -x /usr/bin/php$PHPV ]] || die "finner ikke PHP for installasjonen (PHPV='$PHPV') – kjør sudo $0 for å reparere"
+    [[ -f $APP_DIR/bin/cli.php ]] || die "$APP_DIR/bin/cli.php mangler – kjør sudo $0 for å oppdatere"
+    local u=$ACTION_ARG
+    case $ACTION in
+        add-admin|admin-password|remove-admin)
+            [[ $u =~ ^[A-Za-z0-9._-]{1,32}$ ]] || die "ugyldig brukernavn: $u"
+            if app_cli user:exists "$u" </dev/null; then
+                [[ $ACTION != add-admin ]] || die "administratoren '$u' finnes allerede – bruk --admin-password $u for nytt passord"
+            else
+                [[ $ACTION == add-admin ]] || die "finner ikke administratoren '$u' (se --list-admins)"
+            fi ;;
+    esac
+    case $ACTION in
+        list-admins)
+            step "Administratorer"; app_cli user:list | sed 's/^/    /' ;;
+        add-admin)
+            step "Ny administrator: $u"
+            read_new_password "Passord for '$u'"
+            cli_do "$SECRET" user:add "$u" ;;
+        admin-password)
+            step "Nytt passord: $u"
+            read_new_password "Nytt passord for '$u'"
+            cli_do "$SECRET" user:passwd "$u" ;;
+        remove-admin)
+            step "Slett administrator: $u"
+            confirm "Slette administratoren '$u'?" || die "avbrutt"
+            cli_do "" user:del "$u" ;;
+        reset-catalog)
+            step "Tilbakestill produkter, spørsmål og regler"
+            info "Alle produkter, spørsmål og regler erstattes med standardoppsettet. Administratorer og innstillinger beholdes."
+            confirm "Fortsette?" || die "avbrutt"
+            cli_do "" catalog:reset ;;
+        show-config)
+            step "Installasjon ($CONF_FILE)"
+            local v; for v in "${SAVED_VARS[@]}"; do printf '    %-16s %s\n' "$v" "${!v:-–}"; done
+            step "App"
+            printf '    %-16s %s\n' "Sidetittel" "$(app_cli setting:get site_title)" "Valuta" "$(app_cli setting:get currency)"
+            step "Administratorer"; app_cli user:list | sed 's/^/    /' ;;
+    esac
+    return 0
 }
 
 verify() {
@@ -885,7 +975,7 @@ verify() {
     [[ $TLS == custom ]] && k=(-k)
     local base="$scheme://$DOMAIN"
     _get() { curl -s "${k[@]}" --resolve "$DOMAIN:$port:127.0.0.1" -o /dev/null -w '%{http_code}' --max-time 10 "$base/$1" 2>/dev/null || true; }
-    for f in lib.php config.php bin/set-password.php .git/config README.md install.sh deploy/php-fpm-unifispec.conf; do
+    for f in lib.php config.php bin/cli.php .git/config README.md install.sh deploy/php-fpm-unifispec.conf; do
         code=$(_get "$f"); if [[ $code == 200 ]]; then warn "/$f svarer 200 – skal ikke være tilgjengelig!"; bad=1; fi
     done
     (( bad == 0 )) && ok "interne filer er ikke tilgjengelige"
@@ -897,9 +987,9 @@ verify() {
     esac
     code=$(_get admin.php)
     case $code in
-        401|403) ok "admin krever innlogging i nginx ($code)" ;;
-        200)     if [[ $ADMIN_OPEN == yes ]]; then ok "admin svarer (kun appens innlogging)"; else warn "admin svarte 200 uten nginx-innlogging"; fi ;;
-        *)       warn "admin svarte '${code:-ingen svar}'" ;;
+        200) ok "innloggingssiden for admin svarer (200)" ;;
+        403) ok "admin: 403 fra localhost (forventet med IP-begrensning)" ;;
+        *)   warn "admin svarte '${code:-ingen svar}'" ;;
     esac
     local ufw_st=""; command -v ufw >/dev/null && ufw_st=$(ufw status 2>/dev/null || true)
     if [[ $ufw_st == *"Status: active"* ]]; then
@@ -914,7 +1004,7 @@ summary() {
     [[ $TLS == none && $PROXY == none ]] && scheme=http
     info "Salgsside : $scheme://$DOMAIN/"
     info "Admin     : $scheme://$DOMAIN/admin.php"
-    [[ $BASIC_AUTH == yes ]] && info "            først basic auth ('$BASIC_USER'), deretter appens admin-passord"
+    info "            logg inn med brukernavn og passord (administratorer: --list-admins)"
     if [[ $PROXY == cloudflare ]]; then
         info "Cloudflare: DNS-oppføringen må være «proxied» (oransje sky)."
         [[ $TLS != none ]] && info "            SSL/TLS-modus i Cloudflare: Full (strict)."
@@ -974,6 +1064,7 @@ main() {
     parse_args "$@"
     [[ $EUID -eq 0 ]] || die "må kjøres som root (sudo $0)"
     if [[ $UNINSTALL == yes ]]; then uninstall; exit 0; fi
+    if [[ -n $ACTION ]]; then run_action; exit 0; fi
 
     # 1. Kontroller – endrer ingenting
     load_conf
@@ -1002,11 +1093,12 @@ main() {
     deploy_code
     setup_php_fpm
     setup_tls
-    setup_basic_auth
+    cleanup_legacy
     step "nginx"
     write_nginx full
     ok "$NGINX_SITE skrevet, testet og lastet (graceful reload)"
-    setup_admin_password
+    setup_first_admin
+    apply_app_settings
     save_conf
     verify
     summary

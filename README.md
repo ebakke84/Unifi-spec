@@ -8,7 +8,7 @@ Produkter, spørsmål (kriterier) og regler vedlikeholdes i et passordbeskyttet 
 - Streng Content-Security-Policy. All JavaScript ligger i `app.js`, uten inline-skript.
 - Beskyttet mot CSRF på alle skjema. Session-cookie er satt med `HttpOnly`, `Secure` og `SameSite=Strict`.
 - Innlogging sperres etter 5 feilede forsøk per IP per 15 minutter. Admin logges ut etter 2 timer uten aktivitet.
-- Admin-passordet settes fra kommandolinjen. Ingen kan derfor «ta» admin-panelet før du har satt det opp.
+- Admin har egen innloggingsside med brukernavn og passord, flere administratorer og sperre etter 5 feil per IP og per brukernavn. Første administrator lages fra kommandolinjen, så ingen kan «ta» admin-panelet før du har satt det opp.
 - `install.sh` setter opp alt med ett skript: nginx, PHP-FPM, SSL eller Cloudflare/proxy, rettigheter og passord. Admin er låst som standard. Skriptet sjekker konflikter først, så det kan kjøres trygt på en server med andre nettsteder.
 
 **Kom i gang:** `git clone … && cd Unifi-spec && sudo ./install.sh --check && sudo ./install.sh`. Se [Installasjon](#installasjon).
@@ -25,7 +25,7 @@ Produkter, spørsmål (kriterier) og regler vedlikeholdes i et passordbeskyttet 
 | `lib.php` | Database, beregning, sikkerhet, eksempeldata og layout |
 | `config.php` | Stien til databasen (standard: `/var/lib/unifispec/unifispec.sqlite`) |
 | `app.js`, `style.css` | Frontend |
-| `bin/set-password.php` | CLI-skript som setter appens admin-passord |
+| `bin/cli.php` | Kommandolinje for administratorer og app-innstillinger (brukes av `install.sh`) |
 | `deploy/` | Maler for PHP-FPM-pool og logrotate. nginx-konfigen genereres av `install.sh`. |
 
 ---
@@ -65,7 +65,7 @@ Skriptet spør om:
    - **Nei:** serveren svarer bare på port 80, og en proxy som Cloudflare tar seg av SSL.
 3. **Står det en proxy foran?** Svar `none`, `cloudflare` eller `other`.
 4. **IP-begrensning** for hele siden og/eller admin
-5. **Basic auth foran admin** (standard ja) og brukernavn
+5. **Brukernavn og passord** for første administrator (etter at planen er godkjent)
 
 Deretter vises en **plan** over hva som blir gjort. Ingenting endres før du svarer ja. Passord kan du skrive inn selv, eller la være tomme for å få dem generert. Genererte passord vises én gang.
 
@@ -89,26 +89,68 @@ Med `--tls none` uten proxy stopper skriptet, fordi passord da ville gått ukryp
 
 ### Alle flagg
 
+Alt kan styres fra `install.sh` – du trenger ikke redigere filer eller bruke admin-panelet for oppsettet. `sudo ./install.sh --help` viser det samme.
+
+**Installasjon og oppdatering**
+
 | Flagg | Betydning |
 |---|---|
+| *(ingen)* | Første gang: installer. Senere: oppdater med lagrede valg |
 | `--check` | Kjør alle kontroller og vis planen – **endrer ingenting** |
 | `-y`, `--yes` | Ikke spør om bekreftelse (påkrevd ved ikke-interaktiv kjøring) |
+| `--reconfigure` | Spør om alle innstillinger på nytt |
+| `--show-config` | Vis lagrede valg, app-innstillinger og administratorer |
+| `--uninstall [--purge]` | Fjern appen (`--purge`: også database, logger, systembruker) |
+
+**Domene, SSL og proxy**
+
+| Flagg | Betydning |
+|---|---|
 | `--domain NAVN` | Domenet |
 | `--tls letsencrypt\|custom\|none` | SSL-valg (se over) |
 | `--cert FIL --key FIL` | Sertifikat/nøkkel for `--tls custom` |
 | `--email ADRESSE` | E-post til Let's Encrypt |
 | `--proxy none\|cloudflare\|other` | Proxy foran serveren |
 | `--trusted-proxies LISTE` | IP-nett til proxyen ved `--proxy other` |
-| `--no-origin-lock` | Tillat også direkte trafikk utenom proxyen (frarådes) |
-| `--site-allow LISTE` | Begrens **hele** nettstedet til IP-nett (kommaseparert, IPv4/IPv6) |
-| `--admin-allow LISTE` | Begrens `admin.php` til IP-nett |
-| `--no-basic-auth` | Ingen basic auth (krever IP-begrensning) |
-| `--basic-auth-user NAVN` | Brukernavn for basic auth (standard `admin`) |
-| `--admin-open` | Admin uten nginx-beskyttelse (frarådes) |
-| `--insecure-http` | Tillat `--tls none` uten proxy (kun test) |
-| `--reconfigure` | Endre lagrede valg |
-| `--reset-passwords` | Sett nytt basic auth- og admin-passord |
-| `--uninstall [--purge]` | Fjern appen (`--purge`: også database, logger, systembruker) |
+| `--origin-lock` / `--no-origin-lock` | Avvis / tillat trafikk utenom proxyen |
+
+**Tilgang**
+
+| Flagg | Betydning |
+|---|---|
+| `--site-allow LISTE` / `--no-site-allow` | Begrens **hele** nettstedet til IP-nett / fjern begrensningen |
+| `--admin-allow LISTE` / `--no-admin-allow` | Begrens admin til IP-nett / fjern begrensningen |
+| `--insecure-http` / `--no-insecure-http` | Tillat `--tls none` uten proxy (kun test) / slå av |
+
+**Administratorer**
+
+| Flagg | Betydning |
+|---|---|
+| `--admin-user NAVN` | Brukernavn for første administrator ved installasjon (standard `admin`) |
+| `--list-admins` | Vis administratorer |
+| `--add-admin NAVN` | Legg til administrator |
+| `--admin-password NAVN` | Sett nytt passord (nullstiller også innloggingssperren for brukeren) |
+| `--remove-admin NAVN` | Slett administrator (den siste kan ikke slettes) |
+| `--password-stdin` | Les passordet fra stdin i stedet for å spørre |
+
+**App**
+
+| Flagg | Betydning |
+|---|---|
+| `--site-title TEKST` | Sidetittel |
+| `--currency TEKST` | Valuta for veiledende priser |
+| `--reset-catalog` | Tilbakestill produkter, spørsmål og regler til standardoppsettet |
+
+Eksempler:
+
+```bash
+sudo ./install.sh --add-admin kari                    # spør om passord
+echo 'Et-langt-passord-123' | sudo ./install.sh --add-admin ola --password-stdin
+sudo ./install.sh --admin-password kari               # glemt passord
+sudo ./install.sh --admin-allow "203.0.113.10/32" --yes
+sudo ./install.sh --no-admin-allow --yes
+sudo ./install.sh --site-title "Firma UniFi Spec" --currency NOK --yes
+```
 
 Eksempel på ikke-interaktiv kjøring bak Cloudflare:
 
@@ -120,15 +162,15 @@ sudo ./install.sh --yes --domain spec.firma.no --proxy cloudflare \
 
 Valgene lagres i `/etc/unifispec/install.conf` (root, 600) og brukes ved neste kjøring.
 
-### Tilgang til admin – standard er låst
+### Innlogging til admin
 
-Skriptet nekter å sette opp admin åpent mot internett. Minst ett av disse må være på:
+Admin har en egen innloggingsside med **brukernavn og passord**. Det finnes ingen nettleser-popup (basic auth).
 
-| Oppsett | Hvordan |
-|---|---|
-| **Basic auth** (standard) | nginx krever brukernavn og passord **før** forespørselen når PHP. Etterpå kommer appens egen innlogging. |
-| **IP-begrensning** | `--admin-allow` slipper bare inn kontornett/VPN. Kan kombineres med basic auth. Da må begge krav oppfylles. |
-| **Hele siden intern** | `--site-allow` gjelder både salgssiden og admin. |
+- Flere administratorer, administrert med `--add-admin`, `--admin-password` og `--remove-admin`. Hver administrator kan også bytte sitt eget passord under **Admin → Innstillinger**.
+- Passord må være minst 12 tegn og lagres som hash.
+- Etter 5 feilede forsøk sperres innloggingen i 15 minutter, både for IP-adressen og for brukernavnet. Den siste stopper også forsøk fra mange IP-er mot samme bruker.
+- nginx har i tillegg rate limiting på admin, og admin logges ut etter 2 timer uten aktivitet.
+- Vil du begrense hvem som i det hele tatt ser innloggingssiden, bruk `--admin-allow` med kontorets eller VPN-ens IP-er.
 
 ---
 
@@ -171,8 +213,7 @@ Skriptet er laget for å kunne kjøres på en server som allerede har andre nett
 | Kode | `/var/www/unifispec`, kun appfilene, eid av root og skrivebeskyttet (644/755) |
 | Data | `/var/lib/unifispec` (750, `unifispec`): database og sessions, utenfor webroot |
 | PHP-FPM | Egen pool for `unifispec` med `open_basedir`. `display_errors`, `allow_url_fopen`, filopplasting og `exec`/`shell_exec` m.fl. er av. |
-| nginx | Egen fil `sites-available/unifispec`. **Bare** `index.php`, `admin.php`, `style.css` og `app.js` kan nås, og alt annet gir 404. Sikkerhetsheadere og HSTS (ved SSL) er på, og admin har rate limiting. Access-loggen er **uten query-string**, så kundenavn ikke havner i loggen. |
-| Basic auth | `/etc/nginx/unifispec.htpasswd` (SHA-512, root:www-data 640) |
+| nginx | Egen fil `sites-available/unifispec`. **Bare** `index.php`, `admin.php`, `style.css`, `app.js` og `theme.js` kan nås, og alt annet gir 404. Sikkerhetsheadere og HSTS (ved SSL) er på, og admin har rate limiting. Access-loggen er **uten query-string**, så kundenavn ikke havner i loggen. |
 | Logrotate | `/etc/logrotate.d/unifispec` for PHP-feilloggen |
 | Kontroll | Til slutt sjekker skriptet at interne filer **ikke** kan nås, og at admin krever innlogging. |
 
@@ -189,7 +230,8 @@ sudo ./install.sh
 Lagrede valg, passord og database beholdes, og databaseskjemaet oppdateres automatisk. Bak Cloudflare oppdateres også listen over IP-nett.
 
 - **Endre oppsett** (f.eks. fra Let's Encrypt til Cloudflare): `sudo ./install.sh --reconfigure`
-- **Glemt passord:** `sudo ./install.sh --reset-passwords`
+- **Glemt passord:** `sudo ./install.sh --admin-password NAVN` (se `--list-admins`)
+- **Oppgradert fra en versjon med basic auth?** Skriptet fjerner basic auth automatisk, og det gamle admin-passordet blir brukeren `admin`.
 
 ## Sikkerhetskopi
 
@@ -235,7 +277,7 @@ Ved første oppstart legges standardoppsettet inn: brannmur (UCG-Fiber / UXG-Fib
 
 ```bash
 export UNIFISPEC_DB=/tmp/unifispec-test/db.sqlite
-printf 'testpassord1234\ntestpassord1234\n' | php bin/set-password.php
+echo 'testpassord1234' | php bin/cli.php user:add admin
 php -S 127.0.0.1:8080
 # http://127.0.0.1:8080/index.php og /admin.php
 ```
